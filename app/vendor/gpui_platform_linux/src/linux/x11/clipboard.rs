@@ -103,7 +103,8 @@ thread_local! {
 // Some clipboard items, like images, may take a very long time to produce a
 // `SelectionNotify`. Multiple seconds long.
 const LONG_TIMEOUT_DUR: Duration = Duration::from_millis(4000);
-const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(10);
+// Local patch (Raftmates): 10 ms cut off large pictures whenever the other program was busy.
+const SHORT_TIMEOUT_DUR: Duration = Duration::from_millis(1000);
 
 #[derive(Debug, PartialEq, Eq)]
 enum ManagerHandoverState {
@@ -305,6 +306,8 @@ impl Inner {
 
         let highest_precedence_format =
             match self.read_single(&reader, selection, self.atoms.TARGETS) {
+                // Local patch (Raftmates): one wait is enough for a program that does not answer.
+                Err(Error::ConversionFailure) => return Err(Error::ConversionFailure),
                 Err(err) => {
                     log::trace!("Clipboard TARGETS query failed with {err:?}");
                     None
@@ -312,9 +315,15 @@ impl Inner {
                 Ok(ClipboardData { bytes, format }) => {
                     if format == self.atoms.ATOM {
                         let available_formats = Self::parse_formats(&bytes);
-                        formats
+                        let found = formats
                             .iter()
-                            .find(|format| available_formats.contains(format))
+                            .find(|format| available_formats.contains(format));
+                        // Local patch (Raftmates): the list is the whole truth. Asking for something else makes some
+                        // programs send what they have under the wrong name.
+                        if found.is_none() {
+                            return Err(Error::ContentNotAvailable);
+                        }
+                        found
                     } else {
                         log::trace!(
                             "Unexpected clipboard TARGETS format {}",
@@ -464,7 +473,8 @@ impl Inner {
             }
         }
         log::info!("Time-out hit while reading the clipboard.");
-        Err(Error::ContentNotAvailable)
+        // Local patch (Raftmates): the owner does not answer, so asking for the next format would only wait again.
+        Err(Error::ConversionFailure)
     }
 
     fn atom_of(&self, selection: ClipboardKind) -> Atom {
@@ -1026,7 +1036,11 @@ impl Clipboard {
 
     pub(crate) fn get_any(&self, selection: ClipboardKind) -> Result<ClipboardItem> {
         // Local patch (Raftmates): copied files come before anything else they can be read as.
-        if let Ok(list) = self.inner.read(&[self.inner.atoms.URI_LIST], selection)
+        let files = self.inner.read(&[self.inner.atoms.URI_LIST], selection);
+        if let Err(Error::ConversionFailure) = files {
+            return Err(Error::ConversionFailure);
+        }
+        if let Ok(list) = files
             && let Ok(list) = std::str::from_utf8(&list.bytes)
             && let Some(item) = crate::linux::platform::clipboard_files(list)
         {

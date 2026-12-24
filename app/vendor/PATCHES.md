@@ -4,7 +4,7 @@ All are version 0.3.0 from crates.io. Each change is marked `Local patch (Raftma
 
 **gpui**: SVG drawing is behind the feature `svg`, which is off, and only the picture formats people send are built in (size). The Windows manifest comes from the app (`packaging/raftmates.manifest`). A click also calls off a tooltip that has not come up yet. `drop_guard.rs` stands in for a part of the standard library that is not stable yet. The test platform does nothing, instead of stopping, when a window is moved, minimised or zoomed.
 
-**gpui_platform_linux**: everything that talks to D-Bus is behind the feature `desktop-services`. There is no keyring. Copied files can be pasted on X11 and Wayland. On X11, letters only go to the input method while something takes text, so shortcuts work with Unikey or Bamboo switched on.
+**gpui_platform_linux**: everything that talks to D-Bus is behind the feature `desktop-services`. There is no keyring. Copied files can be pasted on X11 and Wayland. On X11, a large picture is waited for, and a program that does not answer is asked only once. On X11, letters only go to the input method while something takes text, so shortcuts work with Unikey or Bamboo switched on.
 
 **gpui_platform_windows**: opens without Direct Manipulation where Windows does not offer it, and needs no `icuuc.dll`. Finds fonts without font sets, which Wine 9 does not have.
 

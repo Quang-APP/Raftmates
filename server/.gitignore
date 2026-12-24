@@ -1,5 +1,0 @@
-.wrangler
-.cloudflare/
-.env*
-setup-key.txt
-node_modules/
