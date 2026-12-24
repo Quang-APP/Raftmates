@@ -10,6 +10,7 @@ function place(o: { cf?: "in" | "out" | "refused"; gh?: boolean; secret?: boolea
   mkdirSync(join(root, "server/scripts"), { recursive: true }); mkdirSync(bin);
   for (const f of ["up.sh", ".gitignore"]) cpSync(join("..", f), join(root, f));
   cpSync("scripts/up.mjs", join(root, "server/scripts/up.mjs")); writeFileSync(join(root, "server/a.txt"), "a"); writeFileSync(log, "");
+  mkdirSync(join(root, "app")); writeFileSync(join(root, "app/Cargo.toml"), 'version = "1.0.0"\n');
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", hub]);
   const note = `require("fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([NAME, ...process.argv.slice(2)]) + "\\n");`;
   if (o.gh !== false) writeFileSync(join(bin, "gh"), `#!${process.execPath}\n${note.replace("NAME", '"gh"')} const a = process.argv.slice(2).join(" "), { execFileSync: x } = require("child_process");
@@ -19,12 +20,12 @@ if (a.startsWith("repo create")) { x("git", ["remote", "add", "origin", ${JSON.s
   writeFileSync(join(top, "cf.cjs"), `${note.replace("NAME", '"cf"')} const a = process.argv.slice(2).join(" "), fs = require("fs"), st = ${JSON.stringify(join(top, "in"))};
 if (a === "auth whoami") console.log(JSON.stringify({ authenticated: ${o.cf !== "out"} || fs.existsSync(st) }) + "\\n→ something for agents {x}");
 if (a === "auth login") fs.writeFileSync(st, "");
-if (a === "deploy") { if (${o.cf === "refused"}) process.exit(1); fs.existsSync("setup-key.txt") || fs.writeFileSync("setup-key.txt", "ghi chú\\n\\nKHOA-BI-MAT-1234\\n"); fs.appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: "deploy", targets: ["https://be-tracker.nhom.workers.dev"] }) + "\\n"); }`);
+if (a === "deploy") { if (${o.cf === "refused"}) process.exit(1); fs.existsSync("setup-key.txt") || fs.writeFileSync("setup-key.txt", "ghi chú\\n\\nKHOA-BI-MAT-1234\\n"); fs.appendFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, JSON.stringify({ type: "deploy", targets: ["https://raftmates.nhom.workers.dev"] }) + "\\n"); }`);
   const path = o.gh === false ? bin + ":" + onlyGit(top) : bin + ":" + process.env.PATH;
   const go = (answers: string[], args: string[] = [], from = root) => new Promise<{ code: number; out: string; calls: string[][] }>((ok) => {
     writeFileSync(log, "");
-    const c = spawn(process.execPath, [join(from, "server/scripts/up.mjs"), ...args], { cwd: top, env: { PATH: path, HOME: top, BE_CF: join(top, "cf.cjs"), GIT_CONFIG_NOSYSTEM: "1" } });
-    let out = "", n = 0; const more = (d: Buffer) => { out += d; const asked = (out.match(/(\[C\/k\]|\[c\/K\]|be-tracker\):) /g) ?? []).length; while (n < asked) { const a = answers[n++]; if (a === undefined) c.stdin.end(); else c.stdin.write(a + "\n"); } };
+    const c = spawn(process.execPath, [join(from, "server/scripts/up.mjs"), ...args], { cwd: top, env: { PATH: path, HOME: top, RAFTMATES_CF: join(top, "cf.cjs"), GIT_CONFIG_NOSYSTEM: "1" } });
+    let out = "", n = 0; const more = (d: Buffer) => { out += d; const asked = (out.match(/(\[C\/k\]|\[c\/K\]|raftmates\):) /g) ?? []).length; while (n < asked) { const a = answers[n++]; if (a === undefined) c.stdin.end(); else c.stdin.write(a + "\n"); } };
     c.stdout.on("data", more); c.stderr.on("data", more);
     c.on("exit", (code) => ok({ code: code ?? -1, out, calls: readFileSync(log, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) }));
   });
@@ -36,9 +37,9 @@ test("everything the first time, then an update", async () => {
   const p = place({ cf: "out" });
   const r = await p.go(["", "", "", ""]);
   expect(r.code, r.out).toBe(0);
-  expect(r.calls.find((c) => c[1] === "repo" && c[2] === "create")).toEqual(expect.arrayContaining(["ban-thu/be-tracker", "--private"]));
+  expect(r.calls.find((c) => c[1] === "repo" && c[2] === "create")).toEqual(expect.arrayContaining(["ban-thu/raftmates", "--private"]));
   expect(r.calls.some((c) => c.join(" ") === "cf auth login")).toBe(true);
-  expect(r.out).toContain("https://be-tracker.nhom.workers.dev/setup#KHOA-BI-MAT-1234");
+  expect(r.out).toContain("https://raftmates.nhom.workers.dev/setup#KHOA-BI-MAT-1234");
   expect(p.files()).toContain("server/a.txt");
   // Again: the key is there now, and stays out of the repository.
   writeFileSync(join(p.root, "server/b.txt"), "b"); writeFileSync(join(p.root, "server/.env.local"), "TOKEN=x");
@@ -79,4 +80,25 @@ test("a later archive keeps what was changed on GitHub since", async () => {
   writeFileSync(join(next, "server/a.txt"), "bản mới"); const before = g(mine, "rev-parse", "HEAD");
   r = await p.go(["", "", ""], [], next); expect(r.code, r.out).toBe(1); expect(r.out).toContain("server/a.txt"); expect(r.calls.some((c) => c[1] === "deploy")).toBe(false);
   expect(spawnSync("git", ["--git-dir", p.hub, "rev-parse", "main"], { encoding: "utf8" }).stdout).toBe(before); expect(spawnSync("git", ["--git-dir", p.hub, "branch"], { encoding: "utf8" }).stdout).toContain("ban-moi-");
+}, 60000);
+test("an update file is found, merged, pushed and deployed", async () => {
+  const p = place(), top = join(p.root, ".."); let r = await p.go(["", "", "", ""]); expect(r.code, r.out).toBe(0);
+  const g = (d: string, ...a: string[]) => { const x = spawnSync("git", ["-C", d, "-c", "user.name=x", "-c", "user.email=x@example.invalid", ...a], { encoding: "utf8" }); expect(x.status, a.join(" ") + x.stderr).toBe(0); return x.stdout.trim(); };
+  const base = g(p.root, "rev-parse", "HEAD"), made = join(top, "made"); g(".", "clone", "-q", p.root, made); mkdirSync(join(top, "Downloads"));
+  const next = (v: string, file: string, text: string, name = `raftmates-${v}.bundle`) => { writeFileSync(join(made, "app/Cargo.toml"), `version = "${v}"\n`); writeFileSync(join(made, file), text); g(made, "add", "-A"); g(made, "commit", "-qm", v); g(made, "bundle", "create", "-q", join(top, "Downloads", name), `${base}..main`); };
+  next("1.0.1", "server/one.txt", "1"); next("1.0.2", "server/two.txt", "2", "raftmates-1.0.2 (1).bundle"); writeFileSync(join(top, "Downloads/raftmates-0.9.0.bundle"), "old");
+  // Changed here since, and not committed: it stays, and goes along.
+  writeFileSync(join(p.root, "server/mine.txt"), "của mình");
+  r = await p.go(["", "", "", ""]); expect(r.code, r.out).toBe(0); expect(r.out).toContain("Đã gộp bản 1.0.2");
+  expect(p.files()).toEqual(expect.arrayContaining(["server/one.txt", "server/two.txt", "server/mine.txt"])); expect(r.calls.some((c) => c[0] === "cf" && c[1] === "deploy")).toBe(true);
+  // Once is enough.
+  r = await p.go(["", "", ""]); expect(r.code, r.out).toBe(0); expect(r.out).not.toContain("Bản mới của mã nguồn");
+  // The same file changed on both sides: nothing here is touched, nothing leaves.
+  writeFileSync(join(p.root, "server/one.txt"), "của mình"); next("1.0.3", "server/one.txt", "của bản mới");
+  r = await p.go([""]); expect(r.code, r.out).toBe(1); expect(r.out).toContain("server/one.txt"); expect(r.out).toContain("ban-1.0.3"); expect(r.calls.some((c) => c[1] === "deploy")).toBe(false);
+  expect(readFileSync(join(p.root, "server/one.txt"), "utf8")).toBe("của mình"); expect(g(p.root, "status", "--porcelain")).toBe("");
+}, 60000);
+test("--yes asks nothing, and a broken update file changes nothing", async () => {
+  const p = place(), bad = join(p.root, "../x.bundle"); let r = await p.go([], ["--yes"]); expect(r.code, r.out).toBe(0); expect(r.calls.some((c) => c[1] === "deploy")).toBe(true); expect(p.files()).toContain("server/a.txt");
+  writeFileSync(bad, "not a bundle"); r = await p.go([], ["--yes", bad]); expect(r.code).toBe(1); expect(r.out).toContain("không dùng được"); expect(r.calls).toEqual([]);
 }, 60000);

@@ -1,15 +1,15 @@
 // Puts the code on GitHub (if wanted) and the server on Cloudflare. Started by up.sh or up.cmd; safe to run again for every update.
 // It never asks for a password or token: GitHub's and Cloudflare's own tools sign in, each in the browser.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { fileURLToPath } from "node:url";
 
 const server = join(dirname(fileURLToPath(import.meta.url)), ".."), root = join(server, ".."), win = process.platform === "win32";
 const args = process.argv.slice(2), flag = (n) => args.includes(n);
-if (flag("--help")) { console.log("up.sh [--no-github] [--no-deploy]\n\n  --no-github   bỏ qua GitHub\n  --no-deploy   chỉ đẩy mã nguồn, không deploy"); process.exit(0); }
+if (flag("--help")) { console.log("up.sh [file cập nhật] [--yes] [--no-github] [--no-deploy]\n\n  file cập nhật  raftmates-….bundle; không ghi thì tự tìm trong thư mục này và thư mục Tải xuống\n  --yes          đồng ý mọi bước, không hỏi\n  --no-github    bỏ qua GitHub\n  --no-deploy    chỉ đẩy mã nguồn, không deploy"); process.exit(0); }
 const paint = (c, s) => (process.stdout.isTTY ? `\x1b[${c}m${s}\x1b[0m` : s), say = (s = "") => console.log(s), good = (s) => say(paint("32", "✓ ") + s), head = (s) => say("\n" + paint("1", s));
 const stop = (s) => { console.error("\n" + paint("31", "Dừng lại: ") + s + "\n"); process.exit(1); };
 const run = (cmd, a, o = {}) => spawnSync(cmd, a, { cwd: o.cwd ?? root, encoding: "utf8", stdio: o.show ? "inherit" : ["ignore", "pipe", "pipe"], env: { ...process.env, ...o.env }, shell: o.shell ?? false });
@@ -18,15 +18,67 @@ const git = (...a) => run("git", a), must = (r, what) => { if (r.status !== 0) s
 const lines = createInterface({ input: process.stdin, output: process.stdout });
 lines.on("close", () => { if (!done) { say("\nĐã dừng. Chưa làm gì thêm."); process.exit(130); } });
 let done = false;
-const ask = async (q, yes) => { for (;;) { const a = (await lines.question(`${q} ${yes ? "[C/k]" : "[c/K]"} `)).trim().toLowerCase(); if (!a) return yes; if (/^(c|co|có|y|yes)$/.test(a)) return true; if (/^(k|ko|không|khong|n|no)$/.test(a)) return false; } };
+const ask = async (q, yes) => { if (flag("--yes") || flag("-y")) { say(`${q} có`); return true; } for (;;) { const a = (await lines.question(`${q} ${yes ? "[C/k]" : "[c/K]"} `)).trim().toLowerCase(); if (!a) return yes; if (/^(c|co|có|y|yes)$/.test(a)) return true; if (/^(k|ko|không|khong|n|no)$/.test(a)) return false; } };
 
 // ---- what this computer has
 const [a, b] = process.versions.node.split(".").map(Number);
 if (a < 22 || (a === 22 && b < 19)) stop(`cần Node.js 22.19 trở lên, máy đang có ${process.versions.node}. Tải bản LTS ở https://nodejs.org rồi chạy lại.`);
-head("Bè: đưa máy chủ của nhóm lên Cloudflare");
+head("Raftmates: đưa máy chủ của nhóm lên Cloudflare");
 say("Lần lượt từng bước, bước nào thay đổi gì bên ngoài máy bạn đều hỏi trước:");
 if (!flag("--no-github")) say("  1. Đẩy mã nguồn lên một repo GitHub riêng tư (bỏ qua được)");
 if (!flag("--no-deploy")) say(`  ${flag("--no-github") ? 1 : 2}. Deploy máy chủ lên tài khoản Cloudflare của bạn, bằng lệnh cf`);
+
+// ---- a new version of the code, as one file
+const given = args.find((x) => !x.startsWith("-"));
+if (!flag("--updated")) await update();
+async function update() {
+  const now = version(join(root, "app/Cargo.toml")), file = given ? (isAbsolute(given) ? given : resolve(process.env.INIT_CWD ?? process.env.PWD ?? process.cwd(), given)) : newest(now);
+  if (!file) return;
+  if (!existsSync(file)) stop(`không thấy file ${file}`);
+  if (!existsSync(join(root, ".git"))) stop("thư mục này không còn lịch sử git nên không gộp được. Tải bản .zip đầy đủ rồi giải nén vào thư mục mới.");
+  head("Bản mới của mã nguồn");
+  if (git("bundle", "verify", "-q", file).status !== 0) stop(`${file} không dùng được cho thư mục này. Tải lại file, hoặc tải bản .zip đầy đủ.`);
+  must(git("fetch", "-q", file, "+refs/heads/main:refs/raftmates/new"), "không đọc được file cập nhật.");
+  const next = version(git("show", "refs/raftmates/new:app/Cargo.toml").stdout, true);
+  if (git("merge-base", "--is-ancestor", "refs/raftmates/new", "HEAD").status === 0) return good(`Thư mục này đã có bản ${next}`);
+  if (!(await ask(`Gộp bản ${next} vào mã nguồn ở đây (đang là ${now})? Chỗ bạn đã sửa được giữ lại.`, true))) return say("Chưa gộp.");
+  save();
+  const merged = git("merge", "--no-edit", "-m", `Raftmates ${next}`, "refs/raftmates/new");
+  if (merged.status !== 0) {
+    const l = git("diff", "--name-only", "--diff-filter=U").stdout.trim().split("\n").filter(Boolean), side = `ban-${next}`;
+    git("merge", "--abort"); git("branch", "-f", side, "refs/raftmates/new");
+    if (!l.length) stop("git không gộp được:\n" + (merged.stderr + merged.stdout).trim());
+    stop(`bạn và bản mới cùng sửa ${l.length} file nên cần một người chọn:\n${l.slice(0, 12).map((f) => "  " + f).join("\n")}\n\nMã nguồn của bạn giữ nguyên, chưa đẩy và chưa deploy gì. Bản mới nằm ở nhánh ${side}:\n  git merge ${side}\nSửa các file trên, commit, rồi chạy lại. Mở Claude Code trong thư mục này và nhờ gộp nhánh ${side} cũng được.`);
+  }
+  good(`Đã gộp bản ${next}`);
+  // This file may have changed as well, so the new one goes on.
+  done = true; lines.close();
+  process.exit(spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...args.filter((x) => x !== given), "--updated"], { cwd: process.cwd(), stdio: "inherit" }).status ?? 1);
+}
+function version(x, text) { try { return /^version = "(.+)"/m.exec(text ? x : readFileSync(x, "utf8"))?.[1] ?? "?"; } catch { return "?"; } }
+/** The latest update file that is newer than what is here. Browsers add " (1)" to a second download. */
+function newest(now) {
+  const num = (v) => v.split(".").map(Number), above = (x, y) => { const [p, q] = [num(x), num(y)]; for (let i = 0; i < 3; i++) if (p[i] !== q[i]) return p[i] > q[i]; return false; };
+  const own = run("xdg-user-dir", ["DOWNLOAD"]).stdout?.trim(), found = [];
+  for (const d of new Set([root, join(homedir(), "Downloads"), own].filter(Boolean))) try { for (const n of readdirSync(d)) { const v = /^raftmates-(\d+\.\d+\.\d+)( ?\(\d+\))?\.bundle$/.exec(n)?.[1]; if (v && above(v, now)) found.push([v, join(d, n)]); } } catch { /* no such folder */ }
+  return found.sort((x, y) => (above(x[0], y[0]) ? -1 : 1))[0]?.[1];
+}
+/** Commits what was changed here, without secrets. */
+function save(me) {
+  // This folder must be a repository of its own, not a corner of a bigger one.
+  if (!existsSync(join(root, ".git"))) must(git("init", "-q", "-b", "main"), "git init không chạy được.");
+  // Windows has no "may be run" mark on files; asked to look for it, git would record that every one lost it.
+  if (win) git("config", "core.filemode", "false");
+  must(git("add", "-A"), "git add không chạy được.");
+  const kept = git("ls-files", "-z").stdout.split("\0").filter((f) => /(^|\/)(setup-key\.txt|\.env[^/]*|\.dev\.vars[^/]*|session\.json)$/.test(f));
+  if (kept.length) { git("rm", "-q", "--cached", "--", ...kept); if (git("ls-files", "--", ...kept).stdout.trim()) stop("những file này có bí mật và không được đẩy lên: " + kept.join(", ")); }
+  // Commits and merges need a name. Where git has none, GitHub's private address is used, for this folder only.
+  if (!git("config", "user.email").stdout.trim()) {
+    if (!me) try { me = JSON.parse(run("gh", ["api", "user"]).stdout); } catch { /* no gh here */ }
+    git("config", "user.name", me?.name || me?.login || "Raftmates"); git("config", "user.email", me?.id ? `${me.id}+${me.login}@users.noreply.github.com` : "raftmates@example.invalid");
+  }
+  if (git("diff", "--cached", "--quiet").status !== 0) must(git("commit", "-q", "-m", git("rev-parse", "-q", "--verify", "HEAD").status === 0 ? "Cập nhật Raftmates" : "Raftmates: app và máy chủ"), "git commit không chạy được.");
+}
 
 // ---- GitHub
 if (!flag("--no-github")) await github();
@@ -41,22 +93,13 @@ async function github() {
   const me = JSON.parse(must(run("gh", ["api", "user"]), "GitHub không trả lời."));
   good(`Đã đăng nhập GitHub: ${me.login}`);
   run("gh", ["auth", "setup-git"]);
-  // This folder must be a repository of its own, not a corner of a bigger one.
-  if (!existsSync(join(root, ".git"))) must(git("init", "-q", "-b", "main"), "git init không chạy được.");
-  // Windows has no "may be run" mark on files; asked to look for it, git would record that every one lost it.
-  if (win) git("config", "core.filemode", "false");
-  must(git("add", "-A"), "git add không chạy được.");
-  const kept = git("ls-files", "-z").stdout.split("\0").filter((f) => /(^|\/)(setup-key\.txt|\.env[^/]*|\.dev\.vars[^/]*|session\.json)$/.test(f));
-  if (kept.length) { git("rm", "-q", "--cached", "--", ...kept); if (git("ls-files", "--", ...kept).stdout.trim()) stop("những file này có bí mật và không được đẩy lên: " + kept.join(", ")); }
-  // Commits and merges need a name. Where git has none, GitHub's private address is used, for this folder only.
-  if (!git("config", "user.email").stdout.trim()) { git("config", "user.name", me.name || me.login); git("config", "user.email", `${me.id}+${me.login}@users.noreply.github.com`); }
-  if (git("diff", "--cached", "--quiet").status !== 0) {
-    must(git("commit", "-q", "-m", git("rev-parse", "-q", "--verify", "HEAD").status === 0 ? "Cập nhật Bè" : "Bè: app và máy chủ"), "git commit không chạy được.");
-  }
+  save(me);
   const branch = must(git("rev-parse", "--abbrev-ref", "HEAD"), "không đọc được nhánh git."), to = git("remote", "get-url", "origin");
   if (to.status === 0) return push(branch, to.stdout.trim());
+  // The app's first name, for those who have its repository already.
+  const usual = run("gh", ["repo", "view", `${me.login}/be-tracker`, "--json", "url"]).status === 0 ? "be-tracker" : "raftmates";
   for (;;) {
-    const name = (await lines.question("Tên repo (Enter để dùng be-tracker): ")).trim() || "be-tracker", full = `${me.login}/${name}`;
+    const name = (flag("--yes") || flag("-y") ? "" : await lines.question(`Tên repo (Enter để dùng ${usual}): `)).trim() || usual, full = `${me.login}/${name}`;
     if (!/^[\w.-]{1,90}$/.test(name)) { say("Tên chỉ gồm chữ không dấu, số, gạch nối, chấm."); continue; }
     const there = run("gh", ["repo", "view", full, "--json", "url,isPrivate"]);
     if (there.status !== 0) {
@@ -101,9 +144,9 @@ async function push(branch, url) {
 if (!flag("--no-deploy")) await cloudflare();
 async function cloudflare() {
   head("Cloudflare");
-  const cfPath = process.env.BE_CF ?? join(server, "node_modules", "cf", "bin", "cf"), quiet = { CLOUDFLARE_TELEMETRY_DISABLED: "1" };
+  const cfPath = process.env.RAFTMATES_CF ?? join(server, "node_modules", "cf", "bin", "cf"), quiet = { CLOUDFLARE_TELEMETRY_DISABLED: "1" };
   // The exact versions this was tested with, in this folder only.
-  if (!process.env.BE_CF) { say("Tải công cụ cf của Cloudflare vào thư mục server…"); must(run("npm", ["ci", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: server, show: true, shell: win }), "npm không tải được. Kiểm tra mạng rồi chạy lại."); }
+  if (!process.env.RAFTMATES_CF) { say("Tải công cụ cf của Cloudflare vào thư mục server…"); must(run("npm", ["ci", "--omit=dev", "--no-audit", "--no-fund", "--loglevel=error"], { cwd: server, show: true, shell: win }), "npm không tải được. Kiểm tra mạng rồi chạy lại."); }
   const cf = (x, o = {}) => run(process.execPath, [cfPath, ...x], { cwd: server, ...o, env: { ...quiet, ...o.env } });
   const who = () => /"authenticated"\s*:\s*true/.test(cf(["auth", "whoami"]).stdout ?? "");
   if (!who()) {
@@ -114,7 +157,7 @@ async function cloudflare() {
   const keyFile = join(server, "setup-key.txt"), first = !existsSync(keyFile);
   if (!(await ask("Deploy máy chủ lên Cloudflare bây giờ? Gói miễn phí là đủ, dữ liệu cũ được giữ nguyên.", true))) return say("Chưa deploy.");
   lines.pause();
-  const dir = mkdtempSync(join(tmpdir(), "be-")), report = join(dir, "out.ndjson");
+  const dir = mkdtempSync(join(tmpdir(), "raftmates-")), report = join(dir, "out.ndjson");
   writeFileSync(report, "");
   let url = null;
   try {
@@ -124,13 +167,17 @@ async function cloudflare() {
   const at = url ?? "<địa chỉ https://… mà cf vừa in ở trên>";
   good("Đã lên Cloudflare" + (url ? ": " + url : ""));
   // A folder unpacked anew has a new key, but the group may be there already. Then there is nothing to set up.
-  let ready = false;
-  if (first && url) try { ready = (await (await fetch(url + "/api/state", { signal: AbortSignal.timeout(8000) })).json()).setup === true; } catch { /* a new address needs a minute */ }
-  if (first && !ready && existsSync(keyFile)) {
+  // And a second run can come before anybody has set it up. Without an answer, only the first run shows the key.
+  let ready = null;
+  if (url) try { ready = (await (await fetch(url + "/api/state", { signal: AbortSignal.timeout(8000) })).json()).setup; } catch { /* a new address needs a minute */ }
+  if ((ready === false || first && ready !== true) && existsSync(keyFile)) {
     const key = readFileSync(keyFile, "utf8").trim().split(/\s+/).at(-1);
-    say(`\n${paint("1", "Mở app Bè, dán dòng này vào ô địa chỉ để tạo nhóm. Dùng được một lần, đừng gửi cho ai:")}\n\n  ${at}/setup#${key}\n`);
+    say(`\n${paint("1", "Mở app Raftmates, dán dòng này vào ô địa chỉ để tạo nhóm. Dùng được một lần, đừng gửi cho ai:")}\n\n  ${at}/setup#${key}\n`);
     say("Địa chỉ mới có thể cần một hai phút mới mở được.");
-  } else say("Ai đang mở app sẽ tự nhận bản mới của máy chủ.");
+  } else {
+    say("Ai đang mở app sẽ tự nhận bản mới của máy chủ.");
+    if (ready !== true) say(`Nếu chưa tạo nhóm: mở app, dán ${at} vào ô địa chỉ, rồi lấy khóa ở dòng cuối của file server/setup-key.txt.`);
+  }
 }
 done = true;
 lines.close();

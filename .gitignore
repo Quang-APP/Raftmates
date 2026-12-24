@@ -5,3 +5,4 @@ target-win
 .cloudflare
 .env*
 setup-key.txt
+*.bundle
