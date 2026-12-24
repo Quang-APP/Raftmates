@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Raftmates
+GenericName=Quản lý công việc
+Comment=Issue, cycle và project cho nhóm nhỏ
+Exec=raftmates %u
+Icon=raftmates
+Terminal=false
+Categories=Office;ProjectManagement;
+Keywords=issue;task;project;công việc;cycle;
+MimeType=x-scheme-handler/raftmates;
+StartupWMClass=raftmates
