@@ -50,8 +50,19 @@ await ops(T.linh, ["view.create", { id: id(), name: "Lỗi cần sửa", icon: "
 await ops(T.dang, ["favorite.set", { id: id(), kind: "issue", targetId: main, on: true, sort: "a1" }], ["projectUpdate.create", { id: id(), projectId: P.demo, health: "on", body: "Bè chạy ngon, câu được cá rồi. Tuần này lo **kéo lưới** và giá ở cảng." }], ["template.save", { id: id(), name: "Báo lỗi", title: "", body: "**Làm gì thì bị:**\n\n**Đáng lẽ phải thế nào:**\n\n**Máy:**", props: { priority: 2, labelIds: [L.loi] }, sort: "a1" }]);
 for (const [w, i] of [["linh", 4], ["khoi", 6], ["tram", 9]]) await ops(T[w], ["comment.create", { id: id(), issueId: I[i], body: `@[Hải Đăng](user:${U.dang}) xem giúp mình chỗ này với` }]);
 await ops(T.linh, ["issue.update", { id: I[8], assigneeId: U.dang }]);
-const D = { game: id(), fish: id(), work: id(), price: id() };
+const D = { sea: id(), game: id(), fish: id(), work: id(), price: id() };
 await ops(T.dang, ["page.create", { id: D.game, title: "Tiệm cá trên bè", icon: "🎮", sort: "a0", doc: `Một tiệm cá nhỏ trôi trên biển. Người chơi thả lưới lúc sáng sớm, bán cá lúc trưa, và sửa bè mỗi tối.\n\n## Dành cho ai\n\nNhóm bạn 2 đến 4 người muốn chơi cùng nhau **nửa tiếng** mỗi tối.\n\n## Vòng chơi\n\n1. **Sáng:** thả lưới, xem #[CA-1](issue:${main})\n2. **Trưa:** cập bến, bán cá\n3. **Tối:** vá bè, mua mồi mới\n\n> Mỗi ngày trong game dài đúng 8 phút.\n\n## Luật chơi\n\n| Thứ | Làm gì | Con số |\n| --- | --- | --- |\n| Lưới | Rách dần sau mỗi lần thả | 12 lần |\n| Bão | Bè trôi, mất một thùng cá | 1 trên 7 ngày |\n\n## Còn đang phân vân\n\n- [x] Chơi chung một bè\n- [ ] Bao nhiêu loại cá là đủ` }],
   ["page.create", { id: D.fish, title: "Danh sách cá", icon: "🐟", parentId: D.game, sort: "a0", doc: "Cá cơm, cá đối, cá thu." }], ["page.create", { id: D.price, title: "Bảng giá cá", icon: "", projectId: P.demo, sort: "a0", doc: "Giá theo ngày." }]);
 await ops(T.linh, ["page.create", { id: D.work, title: "Cách nhóm làm việc", icon: "🧭", sort: "a1", doc: `Họp tối thứ Ba. @[Hải Đăng](user:${U.dang}) nhớ mang bánh.` }]);
+// A canvas with a little of everything.
+const B = [
+  { i: "frame1", t: "frame", x: 0, y: 0, w: 690, h: 520, txt: "Một ngày trên bè", c: 6 }, { i: "frame2", t: "frame", x: 740, y: 0, w: 520, h: 520, txt: "Ý tưởng cho bản sau", c: 4 },
+  { i: "start1", t: "shape", k: "pill", x: 40, y: 60, w: 160, h: 60, c: 7, al: 1, txt: "Sáng sớm" }, { i: "nets01", t: "shape", x: 265, y: 45, w: 170, h: 90, c: 5, al: 1, txt: "Thả lưới" }, { i: "storm1", t: "shape", k: "diamond", x: 500, y: 20, w: 160, h: 140, c: 0, al: 1, txt: "Có bão?" },
+  { i: "sell01", t: "shape", x: 495, y: 260, w: 170, h: 90, c: 5, al: 1, txt: "Bán cá ở bến" }, { i: "mend01", t: "shape", x: 265, y: 260, w: 170, h: 90, c: 1, al: 1, txt: "Vá bè" }, { i: "night1", t: "shape", k: "pill", x: 40, y: 275, w: 160, h: 60, c: 11, al: 1, txt: "Đi ngủ" },
+  ...[["start1", "nets01"], ["nets01", "storm1"], ["storm1", "sell01", "Không"], ["storm1", "mend01", "Có"], ["sell01", "mend01"], ["mend01", "night1"]].map(([a, b, txt], n) => ({ i: `wire0${n}`, t: "line", x: 0, y: 0, w: 1, h: 1, a: [a, .5, .5], b: [b, .5, .5], e: 2, ...(txt ? { txt } : {}) })),
+  { i: "note01", t: "note", x: 770, y: 40, w: 200, h: 200, c: 0, txt: "Hải âu trộm cá nếu để quên trên boong" }, { i: "note02", t: "note", x: 1000, y: 40, w: 200, h: 200, c: 3, txt: "Khách quen có câu chuyện riêng" }, { i: "note03", t: "note", x: 770, y: 270, w: 200, h: 200, c: 8, txt: "Đổi mùa, đổi loài cá" }, { i: "note04", t: "note", x: 1000, y: 270, w: 200, h: 200, c: 5, txt: "Hai bè buộc vào nhau thì chơi chung" },
+  { i: "words1", t: "text", x: 40, y: 390, w: 420, h: 106, k: "box", fs: 20, txt: "Mỗi ngày dài đúng 8 phút, bỏ dở lúc nào cũng được" },
+  { i: "card01", t: "card", x: 480, y: 395, w: 190, h: 100, r: I[0] },
+].map((x, z) => ({ ...x, z: z + 1 }));
+await ops(T.dang, ["page.create", { id: D.sea, kind: "board", title: "Một ngày trong game", icon: "", projectId: P.demo, sort: "a1" }], ["board.edit", { id: D.sea, set: B, del: [] }]);
 console.log(JSON.stringify({ users: Object.keys(T), password: PASS }));

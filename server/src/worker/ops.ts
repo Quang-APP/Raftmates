@@ -2,7 +2,8 @@ import { z } from "zod";
 import { cleanDoc, docIds, docNumbers, docText, isEmptyDoc, safeUrl } from "../shared/doc";
 import { merge } from "../shared/merge";
 import type { Cycle, Doc, Issue, Label, ModelName, NotificationKind, Page, Role, Status, StatusType, User, ViewConfig } from "../shared/model";
-import { EMOJI_NAME, ID_RE, MAX_DOC, MAX_EMOJIS, MAX_PAGES, MAX_TITLE, PALETTE, RANK, isEmoji, addDays, dateIn, daysBetween, fold, isDate, isOpen, newId } from "../shared/model";
+import { EMOJI_NAME, ID_RE, MAX_DOC, MAX_EMOJIS, MAX_ITEMS, MAX_PAGES, MAX_TITLE, PALETTE, RANK, isEmoji, addDays, dateIn, daysBetween, fold, isDate, isOpen, newId } from "../shared/model";
+import { ITEM, type Set as Laid, edit, itemsOf, wordsOf } from "./board";
 import type { Db } from "./db";
 import { Err } from "./util";
 
@@ -216,6 +217,8 @@ export function under(db: Db, p: Page): Page[] {
 }
 /** Lays what someone wrote over what is there now. `was` is the text they started from, so nobody's words get lost. */
 export function writePage(c: Ctx, p: Page, text: string | null, base?: number, was?: string | null) {
+  // An app older than canvases takes one for an empty text. What is typed there would never be seen again.
+  if (p.kind === "board" && text) throw new Err(400, "not_a_text", "Trang này là canvas. Hãy cập nhật app để mở (this is a canvas: update the app to open it)");
   const { db, now } = c, cur = db.get("description", p.id), who = c.user?.id ?? null, old = cur?.doc ?? "";
   let next = text ?? "";
   if (cur && base !== undefined && base !== cur.version) {
@@ -243,6 +246,16 @@ export function writePage(c: Ctx, p: Page, text: string | null, base?: number, w
   if (JSON.stringify(now2) !== JSON.stringify(p.refs) || now - p.updatedAt > 60_000 || p.updatedBy !== who && now - p.updatedAt > 5_000) db.patch("page", p, { refs: now2, updatedAt: now, updatedBy: who });
   for (const u of docIds(clean, "mention")) if (!before.includes(u)) notify(c, u, p.id, "mention", { where: "page" });
 }
+/** Changes on a canvas, with what follows from them for the page. */
+export function writeBoard(c: Ctx, p: Page, set: Laid[], del: string[]) {
+  const { db, now } = c, who = c.user?.id ?? null;
+  if (p.kind !== "board") throw new Err(400, "not_a_board", "This document is not a canvas");
+  const touched = edit(db, p, set, del);
+  for (const x of touched) if (x.f) { const f = db.get("file", x.f); if (f && f.issueId === null && !["avatar", "thumb", "emoji"].includes(f.kind) && (!c.user || f.createdBy === c.user.id)) attach(c, f.id, p.id); }
+  // The issues and pages shown on it. Looked at again only when a card came or something went.
+  const refs = del.length || touched.some((x) => x.r) ? [...new Set(itemsOf(db, p.id).flatMap((x) => (x.r && x.r !== p.id ? [x.r] : [])))].slice(0, 200).sort() : p.refs;
+  if (JSON.stringify(refs) !== JSON.stringify(p.refs) || now - p.updatedAt > 60_000) db.patch("page", p, { refs, updatedAt: now, updatedBy: who });
+}
 export function purgePage(c: Ctx, p: Page) {
   const { db } = c;
   for (const f of db.list("file", `WHERE issueId=?`, p.id)) db.patch("file", f, { deletedAt: f.deletedAt ?? c.now, issueId: null });
@@ -251,6 +264,7 @@ export function purgePage(c: Ctx, p: Page) {
   for (const k of db.list("page", `WHERE parentId=?`, p.id)) db.patch("page", k, { parentId: null });
   const d = db.get("description", p.id);
   if (d) db.del("description", d);
+  for (const t of db.list("tile", `WHERE pageId=?`, p.id)) db.del("tile", t);
   db.run(`DELETE FROM descHistory WHERE issueId=?`, p.id);
   db.run(`DELETE FROM pageText WHERE id=?`, p.id);
   setSearch(db, "p:" + p.id, p.id, null);
@@ -258,8 +272,10 @@ export function purgePage(c: Ctx, p: Page) {
 }
 /** The search learns a page when somebody searches, and not at every key that is pressed in it. */
 export function indexPages(db: Db) {
-  const l = db.all<{ id: string; title: string; version: number }>(`SELECT p.id, p.title, COALESCE(d.version,0) version FROM page p LEFT JOIN description d ON d.id=p.id LEFT JOIN pageText t ON t.id=p.id WHERE t.id IS NULL OR t.version<>COALESCE(d.version,0) OR t.title<>p.title`);
-  for (const x of l) { setSearch(db, "p:" + x.id, x.id, x.title + "\n" + docText(db.get("description", x.id)?.doc)); db.run(`INSERT OR REPLACE INTO pageText VALUES (?,?,?)`, x.id, x.version, x.title); }
+  // A canvas has no text of its own, so there the time of its last change says whether it is known.
+  const v = `CASE WHEN p.kind='board' THEN p.updatedAt ELSE COALESCE(d.version,0) END`;
+  const l = db.all<{ id: string; title: string; kind: string; version: number }>(`SELECT p.id, p.title, p.kind, ${v} version FROM page p LEFT JOIN description d ON d.id=p.id LEFT JOIN pageText t ON t.id=p.id WHERE t.id IS NULL OR t.version<>${v} OR t.title<>p.title`);
+  for (const x of l) { setSearch(db, "p:" + x.id, x.id, x.title + "\n" + (x.kind === "board" ? wordsOf(itemsOf(db, x.id)) : docText(db.get("description", x.id)?.doc))); db.run(`INSERT OR REPLACE INTO pageText VALUES (?,?,?)`, x.id, x.version, x.title); }
 }
 
 export function createIssue(c: Ctx, a: any): Issue {
@@ -498,6 +514,11 @@ export const OPS: Record<string, Op> = {
     const p = need(c, "page", a.id);
     if (p.trashedAt) throw new Err(409, "trashed", "This document is in the trash");
     writePage(c, p, a.doc as string | null, a.base, a.was as string | null | undefined);
+  }),
+  "board.edit": op("member", obj({ id, set: z.array(ITEM).max(MAX_ITEMS).default([]), del: z.array(text(22)).max(MAX_ITEMS).default([]) }), (c, a) => {
+    const p = need(c, "page", a.id);
+    if (p.trashedAt) throw new Err(409, "trashed", "This document is in the trash");
+    writeBoard(c, p, a.set, a.del);
   }),
   "page.trash": op("member", obj({ id }), (c, a) => { for (const p of under(c.db, need(c, "page", a.id))) if (!p.trashedAt) c.db.patch("page", p, { trashedAt: c.now }); }),
   "page.restore": op("member", obj({ id }), (c, a) => {

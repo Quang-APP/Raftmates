@@ -17,7 +17,7 @@ async function connect(token: string, pin?: string) {
 const say = async (m: Mcp, name: string, args: object = {}) => { const r: any = await m.callTool({ name, arguments: args as any }); return { bad: !!r.isError, text: r.content[0].text as string }; };
 const ask = async (m: Mcp, name: string, args: object = {}) => { const r = await say(m, name, args); if (r.bad) throw new Error(r.text); try { return JSON.parse(r.text); } catch { return r.text; } };
 const READ = ["get_history", "get_inbox", "get_issue", "get_page", "get_progress", "get_workspace", "list_issues", "list_pages", "view_file"], TALK = ["add_comment", "edit_comment", "mark_read", "react"];
-const ALL = [...READ, ...TALK, "add_link", "create_issue", "edit_page", "finish_cycle", "link_issues", "post_project_update", "save_cycle", "save_label", "save_milestone", "save_page", "save_project", "save_status", "trash_issue", "trash_page", "update_issue", "update_issues", "upload_file"].sort();
+const ALL = [...READ, ...TALK, "add_link", "create_issue", "edit_canvas", "edit_page", "finish_cycle", "link_issues", "post_project_update", "save_cycle", "save_label", "save_milestone", "save_page", "save_project", "save_status", "trash_issue", "trash_page", "update_issue", "update_issues", "upload_file"].sort();
 const no = async (m: Mcp, name: string, args: object, why: RegExp) => { const r = await say(m, name, args); expect(r.bad, r.text).toBe(true); expect(r.text).toMatch(why); };
 
 beforeAll(async () => { s = await startServer(); an = await setup(s.url); binh = await invite(an, "Bình", "binh"); xem = await invite(an, "Xem", "xem", "viewer"); key = (await agent(an)).token; });

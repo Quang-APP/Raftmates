@@ -1,15 +1,16 @@
 import { cleanDoc } from "../shared/doc";
 import type { ModelName } from "../shared/model";
 import { ID_RE } from "../shared/model";
+import { ITEM } from "./board";
 import { TABLES } from "./db";
 import { Err } from "./util";
 
 export const SNAPSHOT_MODELS: ModelName[] = [
   "workspace", "user", "status", "label", "project", "milestone", "cycle", "issue", "relation", "view", "favorite", "notification", "template", "projectUpdate", "emoji",
-  "comment", "activity", "file", "link", "description", "page",
+  "comment", "activity", "file", "link", "description", "page", "tile",
 ];
-/** What a backup from before 1.3.0 lacks. */
-const LATER = new Set<ModelName>(["page"]);
+/** What a backup from before 1.3.0 or 1.4.0 lacks. */
+const LATER = new Set<ModelName>(["page", "tile"]);
 
 /** Checks a backup from top to bottom before a single row is replaced. */
 export function readSnapshot(x: any): { nextNumber: number; data: Record<string, any[]> } {
@@ -38,6 +39,7 @@ export function readSnapshot(x: any): { nextNumber: number; data: Record<string,
       return o;
     });
   }
+  for (const t of data.tile) if (!Array.isArray(t.items) || !t.items.every((x: unknown) => ITEM.safeParse(x).success)) bad("tile");
   if (data.workspace.length !== 1 || data.workspace[0].id !== "ws") bad("workspace");
   if (!data.status.length) bad("no statuses");
   const st = new Set(data.status.map((s) => s.id));

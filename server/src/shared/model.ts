@@ -95,20 +95,30 @@ export interface Page {
   /** The issues and pages its text names, so each of them can point back. */
   refs: string[];
 }
+/** One thing on a canvas. The names are short because there may be thousands of them.
+ * t kind, k which one of its kind, x y w h place, z order, c colour, l fill, s width of the line, d dashes, txt fs al words, their size and side, p a pen's points,
+ * a b what the ends of a line hold on to and where, e which ends have a head, v how far it bends, f file, r the issue or page it shows, g group, o locked, u who made it. */
+export interface Item {
+  i: string; t: "note" | "text" | "shape" | "frame" | "line" | "pen" | "pic" | "card"; k?: string; x: number; y: number; w: number; h: number; z: number; c?: number; l?: number; s?: number; d?: number;
+  txt?: string; fs?: number; al?: number; p?: string; a?: [string, number, number]; b?: [string, number, number]; e?: number; v?: number; f?: string; r?: string; g?: string; o?: number; u?: string;
+}
+/** Some of the things on a canvas, see board.ts. */
+export interface Tile { id: string; pageId: string; n: number; items: Item[] }
+export const MAX_ITEMS = 8000;
 /** The description lives apart from the issue so lists stay light. */
 export interface Description { id: string; doc: Doc | null; version: number; userId: string | null; at: number }
 
 export interface Models {
   workspace: Workspace; user: User; status: Status; label: Label; project: Project; milestone: Milestone; cycle: Cycle;
   issue: Issue; relation: Relation; view: SavedView; favorite: Favorite; notification: Notification; template: Template;
-  comment: Comment; activity: Activity; file: FileMeta; link: Link; projectUpdate: ProjectUpdate; description: Description; emoji: Emoji; page: Page;
+  comment: Comment; activity: Activity; file: FileMeta; link: Link; projectUpdate: ProjectUpdate; description: Description; emoji: Emoji; page: Page; tile: Tile;
 }
 export type ModelName = keyof Models;
 export const BASE_MODELS = [
   "workspace", "user", "status", "label", "project", "milestone", "cycle", "issue", "relation", "view", "favorite",
   "notification", "template", "projectUpdate", "emoji", "page",
 ] as const satisfies readonly ModelName[];
-export const DETAIL_MODELS = ["comment", "activity", "file", "link", "description"] as const satisfies readonly ModelName[];
+export const DETAIL_MODELS = ["comment", "activity", "file", "link", "description", "tile"] as const satisfies readonly ModelName[];
 
 export interface Change<M extends ModelName = ModelName> { m: M; id: string; v: Models[M] | null }
 export interface Delta { seq: number; changes: Change[]; actor?: string | null; mid?: string }

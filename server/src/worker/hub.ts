@@ -6,6 +6,7 @@ import { Db } from "./db";
 import { measure, sniff } from "./files";
 import { fail, type Env } from "./index";
 import { Err, bearer, hmacHex, json, randomToken, readJson, sameSecret, sha } from "./util";
+import { itemsOf, wordsOf } from "./board";
 import { type Ctx, type Event, daily, indexPages, runOps, seed, setSearch } from "./ops";
 import { cap, follow, unfurl } from "./unfurl";
 import { github } from "./github";
@@ -91,7 +92,7 @@ export class Hub extends DurableObject<Env> {
       case "GET page/:id": {
         if (!db.get("page", m![2])) throw new Err(404, "gone");
         const d = db.get("description", m![2]) ?? { id: m![2], doc: null, version: 0, userId: null, at: 0 };
-        return json({ seq: db.seq(), changes: [...db.list("file", `WHERE issueId=?`, m![2]).map((v) => ({ m: "file", id: v.id, v })), { m: "description", id: m![2], v: d }] });
+        return json({ seq: db.seq(), changes: [...db.list("file", `WHERE issueId=?`, m![2]).map((v) => ({ m: "file", id: v.id, v })), { m: "description", id: m![2], v: d }, ...db.list("tile", `WHERE pageId=?`, m![2]).map((v) => ({ m: "tile", id: v.id, v }))] });
       }
       case "GET history/:id":
         return json(db.all(`SELECT version,doc,userId,at FROM descHistory WHERE issueId=? ORDER BY version DESC`, m![2]).map((r) => ({ ...r, doc: r.doc && JSON.parse(r.doc) })));
@@ -436,7 +437,7 @@ export class Hub extends DurableObject<Env> {
       if (seen.has(r.issueId) || out.length >= 30) continue;
       const id = r.key.slice(2), page = r.key[0] === "p";
       if (page ? !pages || db.get("page", id)?.trashedAt !== null : !db.get("issue", r.issueId)) continue;
-      const src = (r.key[0] === "c" ? docText(db.get("comment", id)?.body) : docText(db.get("description", id)?.doc)).normalize("NFC").replace(/\s+/g, " ");
+      const src = (r.key[0] === "c" ? docText(db.get("comment", id)?.body) : page && db.get("page", id)?.kind === "board" ? wordsOf(itemsOf(db, id)) : docText(db.get("description", id)?.doc)).normalize("NFC").replace(/\s+/g, " ");
       const at = fold(src).indexOf(words[0]);
       seen.add(r.issueId);
       out.push({ ...(page ? { pageId: id } : { issueId: r.issueId }), commentId: r.key[0] === "c" ? id : undefined, snippet: at < 0 ? "" : (at > 40 ? "…" : "") + src.slice(Math.max(0, at - 40), at + 100) });
@@ -468,6 +469,10 @@ export class Hub extends DurableObject<Env> {
       if (a.issue === issue && a.edit === edit) return;
       ws.serializeAttachment({ ...a, issue, edit });
       this.presence();
+    } else if (m?.t === "cur" && a.issue && [m.x, m.y].every((v) => typeof v === "number" && Number.isFinite(v))) {
+      // Where somebody points on a canvas. Told to the others on it and never kept.
+      const msg = JSON.stringify({ t: "cur", u: a.u, page: a.issue, x: Math.round(m.x), y: Math.round(m.y) });
+      for (const w of this.ctx.getWebSockets()) if (w !== ws && (w.deserializeAttachment() as Sock | null)?.issue === a.issue) try { w.send(msg); } catch { /* closing */ }
     }
   }
   async webSocketClose(ws: WebSocket, code: number) { try { ws.close(code === 1005 || code === 1006 ? 1000 : code); } catch { /* already closed */ } this.presence(ws); }

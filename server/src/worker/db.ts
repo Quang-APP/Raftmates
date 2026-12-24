@@ -33,6 +33,7 @@ export const TABLES: { [M in ModelName]: Cols<Models[M]> } = {
   page: {
     kind: "t", title: "t", icon: "t", projectId: "t?", parentId: "t?", sort: "t", createdBy: "t?", createdAt: "i", updatedBy: "t?", updatedAt: "i", trashedAt: "i?", refs: "j",
   },
+  tile: { pageId: "t", n: "i", items: "j" },
   description: { doc: "j?", version: "i", userId: "t?", at: "i" },
 };
 export const ALL_MODELS = Object.keys(TABLES) as ModelName[];
@@ -81,6 +82,8 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   (sql) => { if (!sql.exec(`SELECT 1 FROM pragma_table_info('comment') WHERE name='via'`).toArray().length) sql.exec(`ALTER TABLE comment ADD COLUMN "via" TEXT`); },
   // 1.3.0: documents. pageText says which version of a page the search knows.
   (sql) => { create(sql, "page"); sql.exec(`CREATE TABLE IF NOT EXISTS pageText (id TEXT PRIMARY KEY, version INTEGER NOT NULL, title TEXT NOT NULL) WITHOUT ROWID`); },
+  // 1.4.0: canvases.
+  (sql) => { create(sql, "tile"); sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS tile_page ON tile(pageId, n)`); },
 ];
 
 const enc = (k: string, v: any) => (v === undefined || v === null ? null : k[0] === "j" ? JSON.stringify(v) : k[0] === "b" ? (v ? 1 : 0) : v);
