@@ -1,0 +1,11 @@
+{
+  "version": "1.0.1",
+  "windows": {
+    "file": "Raftmates-Setup.exe",
+    "size": 3518379
+  },
+  "linux": {
+    "file": "raftmates-linux-x86_64.tar.gz",
+    "size": 7158265
+  }
+}
