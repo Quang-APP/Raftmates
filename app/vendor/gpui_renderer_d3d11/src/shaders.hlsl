@@ -1617,9 +1617,9 @@ float3 sea_waves(float2 p, float t, float near) {
 }
 // p: pixels from the top left of a picture of this size. horizon and sun: parts of it. raft: the middle of its waterline and half its width, 0 without one. u: pixels in a unit.
 float3 sea(float2 p, float2 size, float t, float horizon, float sun, float3 raft, float u, float mood) {
-    Mood m = mood_of(mood);
+    Mood m = mood_of(floor(mood)); float low = frac(mood) * 2.0; // how far the sun is still below the water
     float hy = size.y * horizon; float3 col = float3(0.0, 0.0, 0.0);
-    float2 sp = float2(size.x * sun, hy - min(m.sun_up * u, hy * 0.62)); float x = p.x / u;
+    float2 sp = float2(size.x * sun, hy - lerp(min(m.sun_up * u, hy * 0.62), -(m.sun_size + 60.0) * u, low)); float x = p.x / u;
     if (p.y < hy) {
         float h = (hy - p.y) / hy; float y = (hy - p.y) / u; float ds = distance(p, sp) / u;
         col = sea_sky(m, h) + m.glow * (m.halo * (0.42 * exp(-ds / 105.0) + 0.10 * exp(-ds / 420.0)) * (1.0 - 0.75 * m.mist));
@@ -1663,7 +1663,7 @@ float3 sea(float2 p, float2 size, float t, float horizon, float sun, float3 raft
         float up = clamp(0.12 + y / 420.0 + w.y * 0.16 + n.x * 0.2, 0.0, 1.0);
         col = lerp(lerp(m.deep, m.deep2, art_step(20.0, 330.0, y)) + m.shine * (art_step(0.65, 1.9, w.z) * 0.8), sea_sky(m, up), clamp(mirror * 1.05, 0.0, 0.92));
         // The path of the light, broken up by the waves.
-        float dx = (p.x - sp.x) / (u * (30.0 + y * 0.30)); float glint = m.path * exp(-dx * dx) * art_step(0.34, 0.95, w.x * 0.40 - w.y * 0.55 + 0.30 + 0.45 * exp(-y / 34.0));
+        float dx = (p.x - sp.x) / (u * (30.0 + y * 0.30)); float glint = m.path * (1.0 - low) * exp(-dx * dx) * art_step(0.34, 0.95, w.x * 0.40 - w.y * 0.55 + 0.30 + 0.45 * exp(-y / 34.0));
         col += lerp(m.sun, m.glow, 0.6) * (glint * (0.85 * exp(-y / 260.0) + 0.12));
         if (m.night > 0.0) { col += sea_aurora(x / 620.0 + w.x * 0.03, y / 330.0 + 0.10, t) * 0.30; }
         col = lerp(col, m.foam, art_step(1.35, 1.75, w.z + 0.45 * (art_noise(q * 5.0 + t * 0.3) - 0.5)) * art_step(60.0, 260.0, y) * 0.35);

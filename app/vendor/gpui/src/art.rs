@@ -70,6 +70,10 @@ pub fn loading(begins: bool) {
         LOADING.fetch_sub(1, Relaxed);
     }
 }
+/// Whether the shaders for art are still being made.
+pub fn is_loading() -> bool {
+    LOADING.load(Relaxed) > 0
+}
 pub(crate) fn interval() -> Option<Duration> {
     (moving() || LOADING.load(Relaxed) > 0).then_some(FRAME)
 }
@@ -106,10 +110,12 @@ pub struct Sea {
     pub side: Hsla,
     /// 1 as it is, less for darker.
     pub light: f32,
+    /// 1 as it is, 0 when the sun has not come up yet.
+    pub rise: f32,
 }
 impl From<Sea> for Background {
     fn from(s: Sea) -> Background {
-        make(0.0, s.side, [s.horizon, s.sun, s.unit, s.fade], [s.float[1], s.float[2], s.mood as f32, s.light], s.float[0])
+        make(0.0, s.side, [s.horizon, s.sun, s.unit, s.fade], [s.float[1], s.float[2], s.mood as f32 + (1.0 - s.rise.clamp(0.0, 1.0)) * 0.49, s.light], s.float[0])
     }
 }
 

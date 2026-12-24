@@ -51,11 +51,17 @@ pub fn stand(p: Pic, mood: u8, foot: Point<Pixels>, wide: f32, w: &mut Window, c
     if let Some(i) = pic(p, mood, wide, w, cx) { let b = Bounds::new(point(foot.x - px(wide / 2.), foot.y - px(wide * p.tall())), size(px(wide), px(wide * p.tall()))); let all = b.dilate(px(1. / w.scale_factor())); let _ = art::between_pixels(|| w.paint_image(b, all, Corners::default(), i, 0, false)); }
 }
 
+/// Like `stand`, for something that grows or shrinks: it is drawn from the smallest of these widths that is large enough.
+fn stand_from(p: Pic, mood: u8, foot: Point<Pixels>, wide: f32, from: &[f32], w: &mut Window, cx: &mut App) {
+    let i = from.iter().filter(|f| **f >= wide - 0.5).chain(from.iter()).find_map(|f| pic(p, mood, *f, w, cx));
+    if let Some(i) = i { let k = wide / (i.size(0).width.0 as f32 - 2.) * i.size(0).width.0 as f32; let b = Bounds::new(point(foot.x - px(k / 2.), foot.y - px(wide * p.tall())), size(px(k), px(k * p.tall()))); let _ = art::between_pixels(|| w.paint_image(b, b, Corners::default(), i, 0, false)); }
+}
+
 /// A view of the sea, and where on it the raft floats: the middle of its waterline in parts of the view, and its width in pixels.
 #[derive(Clone, Copy)]
-pub struct View { pub mood: u8, pub horizon: f32, pub sun: f32, pub unit: f32, pub raft: Option<(f32, f32, f32)>, pub pic: Pic, pub fade: f32, pub round: Corners<Pixels> }
+pub struct View { pub mood: u8, pub horizon: f32, pub sun: f32, pub unit: f32, pub raft: Option<(f32, f32, f32)>, pub pic: Pic, pub fade: f32, pub round: Corners<Pixels>, pub light: f32, pub rise: f32, pub from: Option<[f32; 4]> }
 impl View {
-    pub fn new(mood: u8) -> View { View { mood, horizon: 0.56, sun: 0.8, unit: 1., raft: None, pic: Pic::Raft, fade: 0., round: Corners::default() } }
+    pub fn new(mood: u8) -> View { View { mood, horizon: 0.56, sun: 0.8, unit: 1., raft: None, pic: Pic::Raft, fade: 0., round: Corners::default(), light: 1., rise: 1., from: None } }
     /// How far the raft is lifted by the water now.
     pub fn bob(self) -> f32 { let t = art::time(); ((t * 1.4).sin() * 3. + (t * 0.83).sin() * 1.4) * self.unit }
     /// `up` lifts the raft out of the water.
@@ -64,12 +70,15 @@ impl View {
         let (wide, high) = (f32::from(b.size.width), f32::from(b.size.height));
         let bob = self.bob();
         let float = self.raft.map_or([0.; 3], |(x, y, r)| [wide * x * k, (high * y + bob * 0.6) * k, r / 2. * k * (1. - up / 60.).max(0.3) * if self.pic == Pic::Raft { 1. } else { -0.96 }]);
-        let sea = art::Sea { mood: self.mood, horizon: self.horizon, sun: self.sun, unit: self.unit * k, float, fade: self.fade, side: th().side, light: 1. };
+        let sea = art::Sea { mood: self.mood, horizon: self.horizon, sun: self.sun, unit: self.unit * k, float, fade: self.fade, side: th().side, light: self.light, rise: self.rise };
         w.paint_quad(fill(b, Background::from(sea)).corner_radii(self.round));
         // The picture ends a little below the waterline, where it fades.
-        if let Some((x, y, r)) = self.raft { stand(self.pic, self.mood, b.origin + point(px(wide * x), px(high * y + if self.pic == Pic::Island { 0. } else { bob } - up + r * 0.035)), r, w, cx); }
+        if let Some((x, y, r)) = self.raft {
+            let foot = b.origin + point(px(wide * x), px(high * y + if self.pic == Pic::Island { 0. } else { bob } - up + r * 0.035));
+            match &self.from { Some(f) => stand_from(self.pic, self.mood, foot, r, f, w, cx), None => stand(self.pic, self.mood, foot, r, w, cx) }
+        }
         // By lamplight a bright day would dazzle.
-        if dark() && self.mood >= 2 { let night = |a: f32| Hsla { a, ..black() }; w.paint_quad(fill(b, linear_gradient(180., linear_color_stop(night(if self.fade > 0. { 0. } else { 0.34 }), 0.), linear_color_stop(night(0.34), 0.4))).corner_radii(self.round)); }
+        if dark() && self.mood >= 2 { let night = |a: f32| Hsla { a, ..black() }; w.paint_quad(fill(b, linear_gradient(180., linear_color_stop(night(0.34 * (1. - self.fade / 0.36).max(0.)), 0.), linear_color_stop(night(0.34), 0.4))).corner_radii(self.round)); }
     }
 }
 /// A view that fills its place.

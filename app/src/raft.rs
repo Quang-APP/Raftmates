@@ -16,6 +16,9 @@ fn path(f: impl FnOnce(&mut PathBuilder), color: impl Into<Background>, w: &mut 
 fn round(x: f32, y: f32, wide: f32, high: f32, r: f32, c: Hsla, w: &mut Window) { w.paint_quad(fill(Bounds::new(point(px(x), px(y)), size(px(wide), px(high))), c).corner_radii(px(r))); }
 fn drop(x: f32, y: f32, r: f32, c: Hsla, w: &mut Window) { round(x - r, y - r, r * 2., r * 2., r, c, w); }
 
+/// The sea at the foot of the sidebar.
+pub fn home_view() -> View { View { horizon: 0.58, sun: 0.86, unit: 0.34, raft: Some((0.45, WATER / TALL, WIDE)), fade: 0.36, ..View::new(mood()) } }
+
 #[derive(Default)]
 pub struct Raft { crew: Vec<(Arc<User>, String, bool)>, came: Vec<(raftmates_core::Id, Instant)>, hop: Option<Instant>, hops: u32, beat: Option<Task<()>> }
 impl Raft {
@@ -25,6 +28,8 @@ impl Raft {
         self.crew = on;
         self.wake(cx);
     }
+    /// Everybody comes aboard again, one jump each.
+    pub fn greet(&mut self, cx: &mut Context<Self>) { self.came = self.crew.iter().map(|c| (c.0.id, Instant::now())).collect(); self.wake(cx); }
     pub fn hop(&mut self, cx: &mut Context<Self>) { self.hop = Some(Instant::now()); self.hops += 1; self.wake(cx); }
     /// The water moves for a while after something happens, then rests, so an idle window costs nothing.
     fn wake(&mut self, cx: &mut Context<Self>) {
@@ -47,7 +52,7 @@ impl Render for Raft {
         let c = th();
         let hop = self.hop.map(|h| h.elapsed().as_secs_f32()).filter(|x| *x < 1.9 && !calm());
         let up = hop.filter(|x| *x < 0.62).map_or(0., |x| (x / 0.62 * PI).sin() * 20.);
-        let v = View { horizon: 0.58, sun: 0.86, unit: 0.34, raft: Some((0.45, WATER / TALL, WIDE)), fade: 0.36, ..View::new(mood()) };
+        let v = home_view();
         let n = self.crew.len().min(6);
         let face = if n > 4 { 20. } else { 24. };
         let mut crew = row().absolute().left_0().w(relative(0.9)).top(px(WATER - face - 5. + v.bob() - up)).justify_center();

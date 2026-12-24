@@ -1,7 +1,7 @@
 //! Raftmates: issues, cycles and projects for a small group of friends.
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-mod app; mod auth; mod create; mod cycles; mod dialogs; mod emoji; mod field; mod home; mod icons; mod issue; mod issues; mod lists; mod media; mod menu; mod motion; mod projects; mod raft; mod sea; mod settings; mod shell; mod system; mod theme; mod ui; mod view;
+mod app; mod auth; mod create; mod cycles; mod dialogs; mod doc; mod emoji; mod field; mod home; mod icons; mod issue; mod issues; mod lists; mod media; mod menu; mod motion; mod projects; mod raft; mod sea; mod settings; mod shell; mod sound; mod splash; mod system; mod theme; mod ui; mod view;
 #[cfg(test)]
 mod tests;
 
@@ -58,7 +58,10 @@ fn main() {
             app_id: Some(system::ID.into()), window_min_size: Some(size(px(760.), px(480.))), window_decorations: Some(WindowDecorations::Client), ..Default::default()
         }, move |w, cx| {
             trace("window made");
+            // Not when a link is waiting to be opened.
+            let opening = !prefs.no_splash && !prefs.calm && link.is_empty();
             let be = cx.new(|cx| Be::new(engine, news, prefs, w, cx));
+            if opening { be.update(cx, |be, _| be.landed = false); }
             set_be(be.downgrade());
             let b2 = be.clone();
             w.on_window_should_close(cx, move |w, cx| { b2.update(cx, |be, cx| be.quit(w, cx)); false });
@@ -68,7 +71,7 @@ fn main() {
             }
             if !link.is_empty() { be.update(cx, |be, cx| be.outside(&link, w, cx)); }
             w.on_next_frame(|_, _| trace("first picture"));
-            cx.new(|cx| { cx.observe_window_appearance(w, |_, w, cx| { theme::set_dark(w.appearance()); cx.refresh_windows(); }).detach(); cx.observe_window_activation(w, |s: &mut Shell, w, cx| { let on = w.is_window_active(); if on { theme::stir(12); } else { gpui::art::rest(); } s.be.update(cx, |be, cx| { if on { be.e.wake(); } cx.notify(); }); }).detach(); Shell { be } })
+            cx.new(|cx| { cx.observe_window_appearance(w, |_, w, cx| { theme::set_dark(w.appearance()); cx.refresh_windows(); }).detach(); cx.observe_window_activation(w, |s: &mut Shell, w, cx| { let on = w.is_window_active(); if on { theme::stir(12); } else { gpui::art::rest(); } s.be.update(cx, |be, cx| { if on { be.e.wake(); } cx.notify(); }); }).detach(); let splash = opening.then(crate::splash::Splash::new); Shell { be, splash } })
         });
         cx.spawn(async move |cx| if let Err(e) = opened.await { system::all_drivers(); eprintln!("Raftmates: {e:#}"); cx.update(|cx| cx.quit()); }).detach();
         let _wake = cx.on_system_wake(|cx| { if let Some(b) = be() { let _ = b.update(cx, |be, cx| { be.e.wake(); cx.notify(); }); } });

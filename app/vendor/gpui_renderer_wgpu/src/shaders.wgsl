@@ -1703,9 +1703,9 @@ fn sea_waves(p: vec2<f32>, t: f32, near: f32) -> vec3<f32> {
 }
 // p: pixels from the top left of a picture of this size. horizon and sun: parts of it. raft: the middle of its waterline and half its width, 0 without one. u: pixels in a unit.
 fn sea(p: vec2<f32>, size: vec2<f32>, t: f32, horizon: f32, sun: f32, raft: vec3<f32>, u: f32, mood: f32) -> vec3<f32> {
-    let m: Mood = mood_of(mood);
+    let m: Mood = mood_of(floor(mood)); let low: f32 = fract(mood) * 2.0; // how far the sun is still below the water
     let hy: f32 = size.y * horizon; var col: vec3<f32> = vec3<f32>(0.0, 0.0, 0.0);
-    let sp: vec2<f32> = vec2<f32>(size.x * sun, hy - min(m.sun_up * u, hy * 0.62)); let x: f32 = p.x / u;
+    let sp: vec2<f32> = vec2<f32>(size.x * sun, hy - mix(min(m.sun_up * u, hy * 0.62), -(m.sun_size + 60.0) * u, low)); let x: f32 = p.x / u;
     if (p.y < hy) {
         let h: f32 = (hy - p.y) / hy; let y: f32 = (hy - p.y) / u; let ds: f32 = distance(p, sp) / u;
         col = sea_sky(m, h) + m.glow * (m.halo * (0.42 * exp(-ds / 105.0) + 0.10 * exp(-ds / 420.0)) * (1.0 - 0.75 * m.mist));
@@ -1749,7 +1749,7 @@ fn sea(p: vec2<f32>, size: vec2<f32>, t: f32, horizon: f32, sun: f32, raft: vec3
         let up: f32 = clamp(0.12 + y / 420.0 + w.y * 0.16 + n.x * 0.2, 0.0, 1.0);
         col = mix(mix(m.deep, m.deep2, art_step(20.0, 330.0, y)) + m.shine * (art_step(0.65, 1.9, w.z) * 0.8), sea_sky(m, up), clamp(mirror * 1.05, 0.0, 0.92));
         // The path of the light, broken up by the waves.
-        let dx: f32 = (p.x - sp.x) / (u * (30.0 + y * 0.30)); let glint: f32 = m.path * exp(-dx * dx) * art_step(0.34, 0.95, w.x * 0.40 - w.y * 0.55 + 0.30 + 0.45 * exp(-y / 34.0));
+        let dx: f32 = (p.x - sp.x) / (u * (30.0 + y * 0.30)); let glint: f32 = m.path * (1.0 - low) * exp(-dx * dx) * art_step(0.34, 0.95, w.x * 0.40 - w.y * 0.55 + 0.30 + 0.45 * exp(-y / 34.0));
         col += mix(m.sun, m.glow, 0.6) * (glint * (0.85 * exp(-y / 260.0) + 0.12));
         if (m.night > 0.0) { col += sea_aurora(x / 620.0 + w.x * 0.03, y / 330.0 + 0.10, t) * 0.30; }
         col = mix(col, m.foam, art_step(1.35, 1.75, w.z + 0.45 * (art_noise(q * 5.0 + t * 0.3) - 0.5)) * art_step(60.0, 260.0, y) * 0.35);
