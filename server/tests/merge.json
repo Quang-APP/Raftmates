@@ -1,0 +1,14 @@
+[
+ {"name":"different paragraphs","base":"Một\n\nHai\n\nBa","first":"Một bè\n\nHai\n\nBa","then":"Một\n\nHai\n\nBa con cá","out":"Một bè\n\nHai\n\nBa con cá"},
+ {"name":"both write at the end","base":"Ý tưởng:","first":"Ý tưởng:\n- câu cá","then":"Ý tưởng:\n- thả lưới","out":"Ý tưởng:\n- câu cá\n- thả lưới"},
+ {"name":"same words from both","base":"a b c","first":"a x c","then":"a x c","out":"a x c"},
+ {"name":"typing goes on after what was sent","base":"","first":"xin","then":"xin chào","out":"xin chào"},
+ {"name":"one deletes the line the other changes","base":"một\nhai\nba\n","first":"một\nba\n","then":"một\nhai bè\nba\n","out":"một\nhai bè\nba\n"},
+ {"name":"two endings of one word","base":"cat","first":"cats","then":"cast","out":"casts"},
+ {"name":"one word made two ways","base":"màu đỏ.","first":"màu xanh.","then":"màu tím.","out":"màu xanh tím."},
+ {"name":"pictures and faces stay whole","base":"🐟","first":"🐟🐠","then":"⛵🐟","out":"⛵🐟🐠"},
+ {"name":"halves of a pair","base":"x 😀 y","first":"x 😃 y","then":"x 😀 z","out":"x 😃 z"},
+ {"name":"one empties it, one writes","base":"cũ","first":"","then":"cũ và mới","out":" và mới"},
+ {"name":"insert at the edge of a change","base":"abc def","first":"abc xyz","then":"abc new def","out":"abc new xyz"},
+ {"name":"list items","base":"- [ ] cờ\n- [ ] neo\n","first":"- [x] cờ\n- [ ] neo\n","then":"- [ ] cờ\n- [ ] neo\n- [ ] buồm\n","out":"- [x] cờ\n- [ ] neo\n- [ ] buồm\n"}
+]
