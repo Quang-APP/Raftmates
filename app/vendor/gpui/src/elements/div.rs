@@ -2498,9 +2498,19 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            // Local patch (Raftmates): see Window::pressable.
+                            let pressable = hitbox.clone().filter(|_| {
+                                style.mouse_cursor == Some(crate::CursorStyle::PointingHand)
+                                    || !self.click_listeners.is_empty()
+                            });
+                            let pressed_around = pressable.is_some();
+                            window.pressables.extend(pressable);
                             let result = window.with_element_opacity(style.opacity, |window| {
                                 f(&style, scroll_offset, hitbox, window, cx)
                             });
+                            if pressed_around {
+                                window.pressables.pop();
+                            }
                             (result, element_state)
                         },
                     )

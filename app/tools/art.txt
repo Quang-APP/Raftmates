@@ -1,8 +1,12 @@
 // Like smoothstep, and it may also run downwards.
 fn art_step(a: f32, b: f32, x: f32) -> f32 { let k: f32 = clamp((x - a) / (b - a), 0.0, 1.0); return k * k * (3.0 - 2.0 * k); }
-fn art_hash(p: vec2<f32>) -> f32 { let q: vec2<f32> = fract(p * vec2<f32>(0.1031, 0.1130)); let r: vec2<f32> = q + dot(q, q.yx + 33.33); return fract((r.x + r.y) * r.x * 7.13); }
+fn art_hash(p: vec2<f32>) -> f32 { // of whole numbers, in whole numbers, so that every card gives the same and cells meet without a seam
+    var h: u32 = u32(i32(p.x + 4000.5)) * 2376512323u + u32(i32(p.y + 4000.5)) * 3625334849u;
+    h = (h ^ (h >> 15u)) * 739982445u; h = (h ^ (h >> 12u)) * 695872825u; h = h ^ (h >> 15u);
+    return f32(h & 65535u) / 65536.0;
+}
 fn art_noise(p: vec2<f32>) -> f32 {
-    let i: vec2<f32> = floor(p); let f: vec2<f32> = fract(p); let u: vec2<f32> = f * f * (3.0 - 2.0 * f);
+    let i: vec2<f32> = floor(p); let f: vec2<f32> = clamp(p - i, vec2<f32>(0.0, 0.0), vec2<f32>(1.0, 1.0)); let u: vec2<f32> = f * f * (3.0 - 2.0 * f);
     return mix(mix(art_hash(i), art_hash(i + vec2<f32>(1.0, 0.0)), u.x), mix(art_hash(i + vec2<f32>(0.0, 1.0)), art_hash(i + vec2<f32>(1.0, 1.0)), u.x), u.y);
 }
 fn art_cloud(p0: vec2<f32>) -> f32 {
@@ -48,7 +52,7 @@ fn sea(p: vec2<f32>, size: vec2<f32>, t: f32, horizon: f32, sun: f32, raft: vec3
         let h: f32 = (hy - p.y) / hy; let y: f32 = (hy - p.y) / u; let ds: f32 = distance(p, sp) / u;
         col = sea_sky(m, h) + m.glow * (m.halo * (0.42 * exp(-ds / 105.0) + 0.10 * exp(-ds / 420.0)) * (1.0 - 0.75 * m.mist));
         if (m.night > 0.0) {
-            let g: vec2<f32> = vec2<f32>(x, y) / 13.0; let id: vec2<f32> = floor(g); let n: f32 = art_hash(id); let o: vec2<f32> = (vec2<f32>(art_hash(id + 7.7), art_hash(id + 3.3)) - 0.5) * 0.7;
+            let g: vec2<f32> = vec2<f32>(x, y) / 13.0; let id: vec2<f32> = floor(g); let n: f32 = art_hash(id); let o: vec2<f32> = (vec2<f32>(art_hash(id + 700.0), art_hash(id + 300.0)) - 0.5) * 0.7;
             let big: f32 = max(0.045 + 0.075 * fract(n * 37.0), 0.045 / u); let twinkle: f32 = 0.65 + 0.35 * sin(t * (0.8 + 2.0 * fract(n * 91.0)) + n * 60.0);
             col += vec3<f32>(0.80, 0.88, 1.0) * (step(0.80, n) * art_step(big, big * 0.2, length(fract(g) - 0.5 - o)) * twinkle * art_step(0.08, 0.5, h));
             col += sea_aurora(x / 620.0, h * 1.02, t);
@@ -127,44 +131,6 @@ fn marble(q: vec2<f32>, t: f32, seed: f32, base: vec3<f32>, bright: vec3<f32>, d
     return clamp(col, vec3<f32>(0.0, 0.0, 0.0), vec3<f32>(1.0, 1.0, 1.0));
 }
 
-fn art_turn(q: vec2<f32>) -> f32 { return atan2(q.x, -q.y) / 6.2831853; } // around the clock, -0.5 to 0.5, 0 at the top
-fn art_line(q: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 { let d: vec2<f32> = b - a; return length(q - a - d * clamp(dot(q - a, d) / dot(d, d), 0.0, 1.0)); }
-// The sign of a status, in its colour with how much covers the page. q: from the middle, 1 at half the size. px: a pixel in that measure.
-// kind: 0 triage, 1 backlog, 2 to do, 3 started, 4 done, 5 canceled. level: how full. sweep: a light goes round. pop: seconds since it was done.
-fn status_sign(q: vec2<f32>, t: f32, px: f32, color: vec3<f32>, kind: f32, level: f32, sweep: f32, pop: f32) -> vec4<f32> {
-    let r: f32 = length(q); let turn: f32 = art_turn(q); let edge: f32 = 0.80; let thick: f32 = max(0.115, 0.75 * px);
-    var a: f32 = 0.0; var c: vec3<f32> = color;
-    let ring: f32 = clamp((thick - abs(r - edge)) / px + 0.5, 0.0, 1.0);
-    if (kind < 0.5) {
-        let beat: f32 = 0.5 + 0.5 * sin(t * 2.6); a = max(ring * (0.75 + 0.25 * beat), clamp((0.24 + 0.09 * beat - r) / px + 0.5, 0.0, 1.0));
-    } else if (kind < 1.5) {
-        let k: f32 = abs(fract((turn + 0.5) * 8.0 + t * 0.22) - 0.5) * 2.0; a = ring * clamp((0.60 - k) * 6.2831853 * edge / 16.0 / px + 0.5, 0.0, 1.0);
-    } else if (kind < 2.5) {
-        a = ring;
-    } else if (kind < 3.5) {
-        // A glass with water in it that never quite comes to rest.
-        let inner: f32 = clamp((0.585 - r) / px + 0.5, 0.0, 1.0); let top: f32 = 0.60 - 1.20 * level;
-        let front: f32 = top + 0.085 * sin(q.x * 4.6 + t * 2.3) + 0.03 * sin(q.x * 9.0 - t * 1.7); let behind: f32 = top - 0.05 + 0.085 * sin(q.x * 4.1 - t * 1.9 + 2.0);
-        let f: f32 = clamp((q.y - front) / px + 0.5, 0.0, 1.0); let b: f32 = clamp((q.y - behind) / px + 0.5, 0.0, 1.0);
-        a = max(ring, inner * max(f, b * 0.45));
-        let rise: f32 = fract(t * 0.45); let bubble: f32 = length(q - vec2<f32>(0.18 * sin(t * 0.9), 0.52 - rise * 1.2 * level)); c = mix(c, vec3<f32>(1.0, 1.0, 1.0), inner * f * art_step(0.13, 0.06, bubble) * (1.0 - rise) * 0.6);
-        if (sweep > 0.0) { let tail: f32 = fract(turn - t * 0.38); c = mix(c, vec3<f32>(1.0, 1.0, 1.0), ring * art_step(0.62, 1.0, tail) * 0.75); a = max(a, ring * (0.45 + 0.55 * art_step(0.3, 1.0, tail))); }
-    } else {
-        // It springs up once, then stands. Now and then a gleam runs over it.
-        let s: f32 = 1.0 + 0.30 * exp(-pop * 5.0) * cos(pop * 11.0) - 1.0 * exp(-pop * 14.0); let k: vec2<f32> = q / max(s, 0.05); let kr: f32 = length(k);
-        let disc: f32 = clamp((0.90 - kr) / px + 0.5, 0.0, 1.0); var mark: f32 = 1.0;
-        if (kind < 4.5) { mark = min(art_line(k, vec2<f32>(-0.40, 0.03), vec2<f32>(-0.11, 0.32)), art_line(k, vec2<f32>(-0.11, 0.32), vec2<f32>(0.42, -0.27))); }
-        else { mark = min(art_line(k, vec2<f32>(-0.29, -0.29), vec2<f32>(0.29, 0.29)), art_line(k, vec2<f32>(-0.29, 0.29), vec2<f32>(0.29, -0.29))); }
-        let cut: f32 = clamp((mark - 0.10) / px + 0.5, 0.0, 1.0); a = disc * cut;
-        if (kind < 4.5) { let g: f32 = q.x + q.y * 0.5 + 2.2 - fract(t * 0.16) * 14.0; c = mix(c, vec3<f32>(1.0, 1.0, 1.0), exp(-g * g * 16.0) * 0.55); }
-    }
-    return vec4<f32>(c, a);
-}
-// Rings on the water, going out from the middle once. part: 0 to 1.
-fn ripple(q: vec2<f32>, px: f32, part: f32) -> f32 {
-    let r: f32 = length(q); let a: f32 = art_step(0.09, 0.0, abs(r - part)) + 0.55 * art_step(0.07, 0.0, abs(r - part * 0.62));
-    return clamp(a, 0.0, 1.0) * (1.0 - part) * (1.0 - part) * art_step(1.0, 0.9, r);
-}
 // The app's own mark, the size of a tile: behind the raft there are the sky, the sun and a wave, before it another one.
 fn mark_wave(x: f32, base: f32, high: f32, turn: f32, rate: f32) -> f32 { return base + high * (sin((x * rate + turn) * 6.2831853) + 0.28 * sin((x * rate * 2.0 + turn * 1.7) * 6.2831853)); }
 fn mark(p: vec2<f32>, px: f32, t: f32, front: f32) -> vec4<f32> {
@@ -190,9 +156,7 @@ fn art(p: vec2<f32>, size: vec2<f32>, t: f32, k: f32, n0: vec4<f32>, n1: vec4<f3
     }
     let q: vec2<f32> = (p - size * 0.5) / (size.x * 0.5); let px: f32 = 2.0 / size.x;
     if (k < 1.5) { return vec4<f32>(marble(q, t * n2, n0.x, solid.rgb, n0.yzw, n1.xyz), solid.a); }
-    if (k < 2.5) { let c: vec4<f32> = status_sign(q, t, px, solid.rgb, n0.x, n0.y, n0.z, max(t - n0.w, 0.0)); return vec4<f32>(c.rgb, c.a * solid.a); }
-    if (k > 3.5) { let c: vec4<f32> = mark(p / size, 1.0 / size.x, t, n0.x); return vec4<f32>(c.rgb, c.a * solid.a); }
-    return vec4<f32>(solid.rgb, solid.a * ripple(q, px, clamp((t - n0.x) / n0.y, 0.0, 1.0)));
+    let c: vec4<f32> = mark(p / size, 1.0 / size.x, t, n0.x); return vec4<f32>(c.rgb, c.a * solid.a);
 }
 // === wgsl ===
 @fragment

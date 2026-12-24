@@ -1572,9 +1572,13 @@ Mood mood_of(float k) {
 
 // Like smoothstep, and it may also run downwards.
 float art_step(float a, float b, float x) { float k = clamp((x - a) / (b - a), 0.0, 1.0); return k * k * (3.0 - 2.0 * k); }
-float art_hash(float2 p) { float2 q = frac(p * float2(0.1031, 0.1130)); float2 r = q + dot(q, q.yx + 33.33); return frac((r.x + r.y) * r.x * 7.13); }
+float art_hash(float2 p) { // of whole numbers, in whole numbers, so that every card gives the same and cells meet without a seam
+    uint h = uint(int(p.x + 4000.5)) * 2376512323u + uint(int(p.y + 4000.5)) * 3625334849u;
+    h = (h ^ (h >> 15u)) * 739982445u; h = (h ^ (h >> 12u)) * 695872825u; h = h ^ (h >> 15u);
+    return float(h & 65535u) / 65536.0;
+}
 float art_noise(float2 p) {
-    float2 i = floor(p); float2 f = frac(p); float2 u = f * f * (3.0 - 2.0 * f);
+    float2 i = floor(p); float2 f = clamp(p - i, float2(0.0, 0.0), float2(1.0, 1.0)); float2 u = f * f * (3.0 - 2.0 * f);
     return lerp(lerp(art_hash(i), art_hash(i + float2(1.0, 0.0)), u.x), lerp(art_hash(i + float2(0.0, 1.0)), art_hash(i + float2(1.0, 1.0)), u.x), u.y);
 }
 float art_cloud(float2 p0) {
@@ -1620,7 +1624,7 @@ float3 sea(float2 p, float2 size, float t, float horizon, float sun, float3 raft
         float h = (hy - p.y) / hy; float y = (hy - p.y) / u; float ds = distance(p, sp) / u;
         col = sea_sky(m, h) + m.glow * (m.halo * (0.42 * exp(-ds / 105.0) + 0.10 * exp(-ds / 420.0)) * (1.0 - 0.75 * m.mist));
         if (m.night > 0.0) {
-            float2 g = float2(x, y) / 13.0; float2 id = floor(g); float n = art_hash(id); float2 o = (float2(art_hash(id + 7.7), art_hash(id + 3.3)) - 0.5) * 0.7;
+            float2 g = float2(x, y) / 13.0; float2 id = floor(g); float n = art_hash(id); float2 o = (float2(art_hash(id + 700.0), art_hash(id + 300.0)) - 0.5) * 0.7;
             float big = max(0.045 + 0.075 * frac(n * 37.0), 0.045 / u); float twinkle = 0.65 + 0.35 * sin(t * (0.8 + 2.0 * frac(n * 91.0)) + n * 60.0);
             col += float3(0.80, 0.88, 1.0) * (step(0.80, n) * art_step(big, big * 0.2, length(frac(g) - 0.5 - o)) * twinkle * art_step(0.08, 0.5, h));
             col += sea_aurora(x / 620.0, h * 1.02, t);
@@ -1699,44 +1703,6 @@ float3 marble(float2 q, float t, float seed, float3 base, float3 bright, float3 
     return clamp(col, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
 }
 
-float art_turn(float2 q) { return atan2(q.x, -q.y) / 6.2831853; } // around the clock, -0.5 to 0.5, 0 at the top
-float art_line(float2 q, float2 a, float2 b) { float2 d = b - a; return length(q - a - d * clamp(dot(q - a, d) / dot(d, d), 0.0, 1.0)); }
-// The sign of a status, in its colour with how much covers the page. q: from the middle, 1 at half the size. px: a pixel in that measure.
-// kind: 0 triage, 1 backlog, 2 to do, 3 started, 4 done, 5 canceled. level: how full. sweep: a light goes round. pop: seconds since it was done.
-float4 status_sign(float2 q, float t, float px, float3 color, float kind, float level, float sweep, float pop) {
-    float r = length(q); float turn = art_turn(q); float edge = 0.80; float thick = max(0.115, 0.75 * px);
-    float a = 0.0; float3 c = color;
-    float ring = clamp((thick - abs(r - edge)) / px + 0.5, 0.0, 1.0);
-    if (kind < 0.5) {
-        float beat = 0.5 + 0.5 * sin(t * 2.6); a = max(ring * (0.75 + 0.25 * beat), clamp((0.24 + 0.09 * beat - r) / px + 0.5, 0.0, 1.0));
-    } else if (kind < 1.5) {
-        float k = abs(frac((turn + 0.5) * 8.0 + t * 0.22) - 0.5) * 2.0; a = ring * clamp((0.60 - k) * 6.2831853 * edge / 16.0 / px + 0.5, 0.0, 1.0);
-    } else if (kind < 2.5) {
-        a = ring;
-    } else if (kind < 3.5) {
-        // A glass with water in it that never quite comes to rest.
-        float inner = clamp((0.585 - r) / px + 0.5, 0.0, 1.0); float top = 0.60 - 1.20 * level;
-        float front = top + 0.085 * sin(q.x * 4.6 + t * 2.3) + 0.03 * sin(q.x * 9.0 - t * 1.7); float behind = top - 0.05 + 0.085 * sin(q.x * 4.1 - t * 1.9 + 2.0);
-        float f = clamp((q.y - front) / px + 0.5, 0.0, 1.0); float b = clamp((q.y - behind) / px + 0.5, 0.0, 1.0);
-        a = max(ring, inner * max(f, b * 0.45));
-        float rise = frac(t * 0.45); float bubble = length(q - float2(0.18 * sin(t * 0.9), 0.52 - rise * 1.2 * level)); c = lerp(c, float3(1.0, 1.0, 1.0), inner * f * art_step(0.13, 0.06, bubble) * (1.0 - rise) * 0.6);
-        if (sweep > 0.0) { float tail = frac(turn - t * 0.38); c = lerp(c, float3(1.0, 1.0, 1.0), ring * art_step(0.62, 1.0, tail) * 0.75); a = max(a, ring * (0.45 + 0.55 * art_step(0.3, 1.0, tail))); }
-    } else {
-        // It springs up once, then stands. Now and then a gleam runs over it.
-        float s = 1.0 + 0.30 * exp(-pop * 5.0) * cos(pop * 11.0) - 1.0 * exp(-pop * 14.0); float2 k = q / max(s, 0.05); float kr = length(k);
-        float disc = clamp((0.90 - kr) / px + 0.5, 0.0, 1.0); float mark = 1.0;
-        if (kind < 4.5) { mark = min(art_line(k, float2(-0.40, 0.03), float2(-0.11, 0.32)), art_line(k, float2(-0.11, 0.32), float2(0.42, -0.27))); }
-        else { mark = min(art_line(k, float2(-0.29, -0.29), float2(0.29, 0.29)), art_line(k, float2(-0.29, 0.29), float2(0.29, -0.29))); }
-        float cut = clamp((mark - 0.10) / px + 0.5, 0.0, 1.0); a = disc * cut;
-        if (kind < 4.5) { float g = q.x + q.y * 0.5 + 2.2 - frac(t * 0.16) * 14.0; c = lerp(c, float3(1.0, 1.0, 1.0), exp(-g * g * 16.0) * 0.55); }
-    }
-    return float4(c, a);
-}
-// Rings on the water, going out from the middle once. part: 0 to 1.
-float ripple(float2 q, float px, float part) {
-    float r = length(q); float a = art_step(0.09, 0.0, abs(r - part)) + 0.55 * art_step(0.07, 0.0, abs(r - part * 0.62));
-    return clamp(a, 0.0, 1.0) * (1.0 - part) * (1.0 - part) * art_step(1.0, 0.9, r);
-}
 // The app's own mark, the size of a tile: behind the raft there are the sky, the sun and a wave, before it another one.
 float mark_wave(float x, float base, float high, float turn, float rate) { return base + high * (sin((x * rate + turn) * 6.2831853) + 0.28 * sin((x * rate * 2.0 + turn * 1.7) * 6.2831853)); }
 float4 mark(float2 p, float px, float t, float front) {
@@ -1762,9 +1728,7 @@ float4 art(float2 p, float2 size, float t, float k, float4 n0, float4 n1, float 
     }
     float2 q = (p - size * 0.5) / (size.x * 0.5); float px = 2.0 / size.x;
     if (k < 1.5) { return float4(marble(q, t * n2, n0.x, solid.rgb, n0.yzw, n1.xyz), solid.a); }
-    if (k < 2.5) { float4 c = status_sign(q, t, px, solid.rgb, n0.x, n0.y, n0.z, max(t - n0.w, 0.0)); return float4(c.rgb, c.a * solid.a); }
-    if (k > 3.5) { float4 c = mark(p / size, 1.0 / size.x, t, n0.x); return float4(c.rgb, c.a * solid.a); }
-    return float4(solid.rgb, solid.a * ripple(q, px, clamp((t - n0.x) / n0.y, 0.0, 1.0)));
+    float4 c = mark(p / size, 1.0 / size.x, t, n0.x); return float4(c.rgb, c.a * solid.a);
 }
 float4 art_fragment(QuadFragmentInput input): SV_Target {
     Quad quad = quads[input.quad_id];

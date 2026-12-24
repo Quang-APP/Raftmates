@@ -1551,6 +1551,8 @@ pub struct Window {
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
     next_hitbox_id: HitboxId,
+    // Local patch (Raftmates): what can be pressed around the element being prepainted, innermost last.
+    pub(crate) pressables: Vec<Hitbox>,
     native_views: Vec<std::rc::Weak<NativeViewState>>,
     next_native_view_id: u64,
     pub(crate) next_tooltip_id: TooltipId,
@@ -2756,6 +2758,7 @@ impl Window {
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
             next_hitbox_id: HitboxId(0),
+            pressables: Vec::new(),
             native_views: Vec::new(),
             next_native_view_id: 0,
             next_tooltip_id: TooltipId::default(),
@@ -6313,6 +6316,12 @@ impl Window {
         };
         self.next_frame.hitboxes.push(hitbox.clone());
         hitbox
+    }
+
+    /// The innermost element around the one being prepainted that can be pressed, so an icon can
+    /// move when its button is touched. Local patch (Raftmates).
+    pub fn pressable(&self) -> Option<Hitbox> {
+        self.pressables.last().cloned()
     }
 
     /// Set a hitbox which will act as a control area of the platform window.

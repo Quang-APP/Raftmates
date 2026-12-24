@@ -71,7 +71,8 @@ struct GlobalParams {
     time: f32,
 }
 
-const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// Local patch (Raftmates): half the memory of Depth32Float, and still a step for each of 65535 quads.
+const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth16Unorm;
 
 struct DepthTexture {
     texture: wgpu::Texture,
@@ -287,6 +288,36 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+}
+
+/// Local patch (Raftmates): with `RAFTMATES_TRACE`, says now and then what graphics memory is held for what.
+fn tell_memory(device: &wgpu::Device) {
+    static ON: OnceLock<bool> = OnceLock::new();
+    static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if !ON.get_or_init(|| std::env::var_os("RAFTMATES_TRACE").is_some())
+        || FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 50 != 5
+    {
+        return;
+    }
+    if let Some(report) = device.generate_allocator_report() {
+        let mut by_name = std::collections::BTreeMap::<_, (usize, u64)>::new();
+        for a in &report.allocations {
+            let e = by_name.entry(a.name.clone()).or_default();
+            *e = (e.0 + 1, e.1 + a.size);
+        }
+        let mb = |b: u64| b as f64 / 1048576.0;
+        let blocks: Vec<u64> = report.blocks.iter().map(|b| b.size / 1048576).collect();
+        eprintln!(
+            "graphics memory: {:.1} MB used, {:.1} MB held, blocks {blocks:?}, {}",
+            mb(report.total_allocated_bytes),
+            mb(report.total_reserved_bytes),
+            by_name
+                .iter()
+                .map(|(n, (c, b))| format!("{n} x{c} {:.1}", mb(*b)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
 }
 
 /// Local patch (Raftmates): was a closure, but the pipeline for art is made on a thread of its own.
@@ -1256,6 +1287,7 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        tell_memory(&core.resources.device);
         // Local patch (Raftmates)
         if let Some(make) = core.resources.pipelines.make_art.take() {
             std::thread::spawn(make);

@@ -117,16 +117,7 @@ impl From<Sea> for Background {
 pub fn marble(base: Hsla, bright: Rgba, dark: Rgba, seed: f32, speed: f32) -> Background {
     make(1.0, base, [seed, bright.r, bright.g, bright.b], [dark.r, dark.g, dark.b, 0.0], speed)
 }
-/// The sign of a status, for a square quad. `kind`: 0 triage, 1 backlog, 2 to do, 3 started, 4 done, 5 canceled. `popped` is
-/// the [`time`] at which it became that.
-pub fn status(color: Hsla, kind: u8, level: f32, sweep: bool, popped: f32) -> Background {
-    make(2.0, color, [kind as f32, level, sweep as u8 as f32, popped], [0.0; 4], 0.0)
-}
-/// Rings on the water, for a square quad: they go out once, beginning at this [`time`].
-pub fn ripple(color: Hsla, start: f32, long: f32) -> Background {
-    make(3.0, color, [start, long, 0.0, 0.0], [0.0; 4], 0.0)
-}
 /// The app's mark without its raft, for a rounded square quad: what lies behind the raft, or the wave before it.
 pub fn mark(front: bool) -> Background {
-    make(4.0, crate::black(), [front as u8 as f32, 0.0, 0.0, 0.0], [0.0; 4], 0.0)
+    make(2.0, crate::black(), [front as u8 as f32, 0.0, 0.0, 0.0], [0.0; 4], 0.0)
 }
