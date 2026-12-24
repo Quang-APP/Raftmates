@@ -1,0 +1,28 @@
+# Bè: notes for Claude Code
+
+Issue tracker for a group of 5-6 friends. `server/` is a Cloudflare Worker with three SQLite Durable Objects, `app/` a native Rust + GPUI program for Windows and Linux. There is no web client. The interface is bilingual through `t("English", "Tiếng Việt")`; Vietnamese is the default. The owner writes Vietnamese.
+
+## Commands
+
+- Server tests: `cd server && npm ci && npm test` (runs the real Worker through `cf dev`)
+- App tests: `cd app && cargo test --profile fast --workspace`. The integration tests in `app/core/tests` start the server too, so run `npm ci` in `server` first.
+- Random use of the whole window: `BE_PLAY=1,20,1000 cargo test --profile fast --bin be -- --ignored long_play`
+- Run the app against a local server: `cd server && npx cf dev`, then `cd app && BE_HOME=/tmp/be cargo run --profile fast`. `node server/scripts/demo.mjs http://localhost:8787 <key>` fills it with made-up data.
+- Installers: `app/tools/release.sh`, into `server/site/download`. Raise `version` in `app/Cargo.toml` first, or nobody is offered the update.
+- Push and deploy: `./up.sh` (Linux) or `up.cmd` (Windows). By hand: `git push`, then `cd server && npx cf deploy`. Check first with `npx cf deploy --dry-run`.
+
+## Ask the owner before
+
+- `cf deploy`, creating a repository, and any push to `main`
+- anything that touches their real group: use a local server and made-up data for tests
+- changing `name` or `exports` in `server/cloudflare.config.ts`, or a table in `server/src/worker/db.ts`: that is where the data lives
+- paid Cloudflare products. The server must stay inside the free plan: only Workers, static assets and SQLite Durable Objects
+
+Never force-push, never commit `server/setup-key.txt`, never ask for tokens: `gh` and `cf` have their own sign-in.
+
+## Worth knowing
+
+- Every change is an operation (`server/src/worker/ops.ts`, `app/core/src/act.rs`) that is applied on screen at once, kept in an outbox on disk and sent when there is a connection. A new field needs both sides, the snapshot, and a default so older apps can still read it.
+- Pictures, video and emoji are shrunk in the app (`app/core/src/shrink.rs`) before they are sent. The server only checks size and kind.
+- Fonts in `app/assets/fonts` are cut down by `app/tools/fonts.py`. A new icon has to be added there.
+- `app/vendor/PATCHES.md` lists what was changed in GPUI and why.
