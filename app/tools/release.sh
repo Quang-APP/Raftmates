@@ -2,7 +2,7 @@
 # Builds what friends install and puts it where the server hands it out: server/site/download.
 #   tools/release.sh            Linux and Windows
 #   tools/release.sh linux      only one of them
-# The next "cf deploy" publishes it, and every open app offers the update by itself.
+# They are not in git. The next "cf deploy" publishes it, and every open app offers the update by itself.
 set -eu
 cd "$(dirname "$0")/.."
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)

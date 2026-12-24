@@ -6,3 +6,4 @@ target-win
 .env*
 setup-key.txt
 *.bundle
+server/site/download/

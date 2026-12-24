@@ -5,12 +5,13 @@ import { join } from "node:path";
 import { expect, test } from "vitest";
 
 /** up.sh for real, with real git, a bare folder in place of GitHub, and stand-ins for gh and cf that note what they were asked to do. */
-function place(o: { cf?: "in" | "out" | "refused"; gh?: boolean; secret?: boolean } = {}) {
+function place(o: { cf?: "in" | "out" | "refused"; gh?: boolean; secret?: boolean; apps?: boolean } = {}) {
   const top = mkdtempSync(join(tmpdir(), "up-")), root = join(top, "be"), bin = join(top, "bin"), log = join(top, "log"), hub = join(top, "hub.git");
   mkdirSync(join(root, "server/scripts"), { recursive: true }); mkdirSync(bin);
   for (const f of ["up.sh", ".gitignore"]) cpSync(join("..", f), join(root, f));
   cpSync("scripts/up.mjs", join(root, "server/scripts/up.mjs")); writeFileSync(join(root, "server/a.txt"), "a"); writeFileSync(log, "");
   mkdirSync(join(root, "app")); writeFileSync(join(root, "app/Cargo.toml"), 'version = "1.0.0"\n');
+  if (o.apps !== false) { mkdirSync(join(root, "server/site/download"), { recursive: true }); for (const [n, d] of apps("1.0.0")) writeFileSync(join(root, "server/site/download", n), d); }
   spawnSync("git", ["init", "-q", "--bare", "-b", "main", hub]);
   const note = `require("fs").appendFileSync(${JSON.stringify(log)}, JSON.stringify([NAME, ...process.argv.slice(2)]) + "\\n");`;
   if (o.gh !== false) writeFileSync(join(bin, "gh"), `#!${process.execPath}\n${note.replace("NAME", '"gh"')} const a = process.argv.slice(2).join(" "), { execFileSync: x } = require("child_process");
@@ -31,6 +32,8 @@ if (a === "deploy") { if (${o.cf === "refused"}) process.exit(1); fs.existsSync(
   });
   return { root, hub, go, files: () => spawnSync("git", ["--git-dir", hub, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean) };
 }
+/** Stand-ins for the two installers of a version and the file that tells of them. */
+const apps = (v: string): [string, Buffer][] => { const w = Buffer.from([0x4d, 0x5a, 0, 0xff, 0x0d, 0x0a, ...Buffer.from(v)]), l = Buffer.from([0x1f, 0x8b, 0x0a, 0x80, ...Buffer.from(v + v)]); return [["Raftmates-Setup.exe", w], ["raftmates-linux-x86_64.tar.gz", l], ["latest.json", Buffer.from(JSON.stringify({ version: v, windows: { file: "Raftmates-Setup.exe", size: w.length }, linux: { file: "raftmates-linux-x86_64.tar.gz", size: l.length } }))]]; };
 function onlyGit(top: string) { const d = join(top, "git-only"); mkdirSync(d); const g = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"].find((p) => existsSync(p)); writeFileSync(join(d, "git"), `#!/bin/sh\nexec ${g} "$@"\n`); chmodSync(join(d, "git"), 0o755); return d; }
 
 test("everything the first time, then an update", async () => {
@@ -101,4 +104,30 @@ test("an update file is found, merged, pushed and deployed", async () => {
 test("--yes asks nothing, and a broken update file changes nothing", async () => {
   const p = place(), bad = join(p.root, "../x.bundle"); let r = await p.go([], ["--yes"]); expect(r.code, r.out).toBe(0); expect(r.calls.some((c) => c[1] === "deploy")).toBe(true); expect(p.files()).toContain("server/a.txt");
   writeFileSync(bad, "not a bundle"); r = await p.go([], ["--yes", bad]); expect(r.code).toBe(1); expect(r.out).toContain("không dùng được"); expect(r.calls).toEqual([]);
+}, 60000);
+test("installers come along in the update file, outside of git, and an older up.mjs is enough to bring them", async () => {
+  const p = place(), top = join(p.root, ".."), g = (d: string, a: string[], input?: Buffer) => { const x = spawnSync("git", ["-C", d, "-c", "user.name=x", "-c", "user.email=x@example.invalid", ...a], { input }); expect(x.status, a.join(" ") + x.stderr).toBe(0); return x.stdout.toString().trim(); };
+  // As in 1.0.x: the installers are committed, and up.mjs knows nothing of others.
+  const now = readFileSync("scripts/up.mjs", "utf8"), old = now.replace("const apps = installers();", "const apps = version(join(root, \"app/Cargo.toml\"));"); expect(old).not.toBe(now);
+  writeFileSync(join(p.root, ".gitignore"), "node_modules\nsetup-key.txt\n*.bundle\n"); writeFileSync(join(p.root, "server/scripts/up.mjs"), old);
+  let r = await p.go(["", "", "", ""]); expect(r.code, r.out).toBe(0); expect(p.files()).toContain("server/site/download/Raftmates-Setup.exe");
+  const base = g(p.root, ["rev-parse", "HEAD"]), made = join(top, "made"), dir = join(p.root, "server/site/download"); g(".", ["clone", "-q", p.root, made]); mkdirSync(join(top, "elsewhere")); mkdirSync(join(top, "Downloads"));
+  const next = (v: string, to: string) => {
+    g(made, ["rm", "-rq", "--cached", "--ignore-unmatch", "server/site/download"]); cpSync("../.gitignore", join(made, ".gitignore")); writeFileSync(join(made, "server/scripts/up.mjs"), now); writeFileSync(join(made, "app/Cargo.toml"), `version = "${v}"\n`); g(made, ["add", "-A"]); g(made, ["commit", "-qm", v]);
+    const tree = apps(v).map(([n, d]) => `100644 blob ${g(made, ["hash-object", "-w", "--stdin"], d)}\t${n}`).sort((a, b) => (a.split("\t")[1] < b.split("\t")[1] ? -1 : 1)).join("\n") + "\n", c = g(made, ["commit-tree", g(made, ["mktree"], Buffer.from(tree)), "-m", v]);
+    g(made, ["update-ref", "refs/installers/" + v, c]); g(made, ["bundle", "create", "-q", join(top, to), `${base}..main`, "refs/installers/" + v]);
+  };
+  const whole = (v: string) => { for (const [n, d] of apps(v)) expect(readFileSync(join(dir, n)).equals(d), n + " of " + v).toBe(true); };
+  // The file lies where nobody would look, and only its name was given to the old one.
+  next("1.1.0", "elsewhere/raftmates-1.1.0.bundle"); r = await p.go(["", "", "", ""], [join(top, "elsewhere/raftmates-1.1.0.bundle")]); expect(r.code, r.out).toBe(0); expect(r.out).toContain("Đã gộp bản 1.1.0"); expect(r.out).toContain("Đã lấy bộ cài 1.1.0"); whole("1.1.0");
+  expect(p.files().some((f) => f.includes("download"))).toBe(false); expect(p.files()).toContain("server/scripts/up.mjs"); expect(g(p.root, ["status", "--porcelain"])).toBe(""); expect(g(p.root, ["for-each-ref", "refs/raftmates/installers"])).toBe(""); expect(r.calls.some((c) => c[0] === "cf" && c[1] === "deploy")).toBe(true);
+  // From now on by itself, found in the downloads folder.
+  next("1.2.0", "Downloads/raftmates-1.2.0.bundle"); r = await p.go(["", "", "", ""]); expect(r.code, r.out).toBe(0); whole("1.2.0");
+  // One got lost or cut off: it is put back.
+  writeFileSync(join(dir, "Raftmates-Setup.exe"), "x"); r = await p.go(["k", ""]); expect(r.code, r.out).toBe(0); whole("1.2.0");
+}, 60000);
+test("a copy without installers does not take the download away unasked", async () => {
+  const p = place({ apps: false }); let r = await p.go([], ["--yes"]); expect(r.code, r.out).toBe(1); expect(r.out).toContain("thiếu bộ cài"); expect(r.out).toContain("raftmates-1.0.0.bundle"); expect(r.calls.some((c) => c[1] === "deploy")).toBe(false);
+  r = await p.go(["k", ""]); expect(r.code, r.out).toBe(0); expect(r.calls.some((c) => c[1] === "deploy")).toBe(false);
+  r = await p.go(["k", "c", ""]); expect(r.code, r.out).toBe(0); expect(r.calls.some((c) => c[1] === "deploy")).toBe(true);
 }, 60000);

@@ -1,7 +1,7 @@
 // Puts the code on GitHub (if wanted) and the server on Cloudflare. Started by up.sh or up.cmd; safe to run again for every update.
 // It never asks for a password or token: GitHub's and Cloudflare's own tools sign in, each in the browser.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -30,9 +30,12 @@ if (!flag("--no-deploy")) say(`  ${flag("--no-github") ? 1 : 2}. Deploy máy ch�
 
 // ---- a new version of the code, as one file
 const given = args.find((x) => !x.startsWith("-"));
+// The step before this one may have been an older up.mjs, which says nothing of the file it merged. git remembers it.
+let merged = null; try { merged = /^\S+\t.*\bof (.+\.bundle)$/m.exec(readFileSync(join(root, ".git/FETCH_HEAD"), "utf8"))?.[1] ?? null; } catch { /* nothing was ever fetched */ }
 if (!flag("--updated")) await update();
+const apps = installers();
 async function update() {
-  const now = version(join(root, "app/Cargo.toml")), file = given ? (isAbsolute(given) ? given : resolve(process.env.INIT_CWD ?? process.env.PWD ?? process.cwd(), given)) : newest(now);
+  const now = version(join(root, "app/Cargo.toml")), file = given ? place(given) : newest(now);
   if (!file) return;
   if (!existsSync(file)) stop(`không thấy file ${file}`);
   if (!existsSync(join(root, ".git"))) stop("thư mục này không còn lịch sử git nên không gộp được. Tải bản .zip đầy đủ rồi giải nén vào thư mục mới.");
@@ -56,12 +59,33 @@ async function update() {
   process.exit(spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...args.filter((x) => x !== given), "--updated"], { cwd: process.cwd(), stdio: "inherit" }).status ?? 1);
 }
 function version(x, text) { try { return /^version = "(.+)"/m.exec(text ? x : readFileSync(x, "utf8"))?.[1] ?? "?"; } catch { return "?"; } }
-/** The latest update file that is newer than what is here. Browsers add " (1)" to a second download. */
+function place(f) { return isAbsolute(f) ? f : resolve(process.env.INIT_CWD ?? process.env.PWD ?? process.cwd(), f); }
+/** The update files on this computer. Browsers add " (1)" to a second download. */
+function files() {
+  const own = run("xdg-user-dir", ["DOWNLOAD"]).stdout?.trim(), found = [];
+  for (const d of new Set([root, join(homedir(), "Downloads"), own].filter(Boolean))) try { for (const n of readdirSync(d)) { const v = /^raftmates-(\d+\.\d+\.\d+)( ?\(\d+\))?\.bundle$/.exec(n)?.[1]; if (v) found.push([v, join(d, n)]); } } catch { /* no such folder */ }
+  return found;
+}
+/** The latest one that is newer than what is here. */
 function newest(now) {
   const num = (v) => v.split(".").map(Number), above = (x, y) => { const [p, q] = [num(x), num(y)]; for (let i = 0; i < 3; i++) if (p[i] !== q[i]) return p[i] > q[i]; return false; };
-  const own = run("xdg-user-dir", ["DOWNLOAD"]).stdout?.trim(), found = [];
-  for (const d of new Set([root, join(homedir(), "Downloads"), own].filter(Boolean))) try { for (const n of readdirSync(d)) { const v = /^raftmates-(\d+\.\d+\.\d+)( ?\(\d+\))?\.bundle$/.exec(n)?.[1]; if (v && above(v, now)) found.push([v, join(d, n)]); } } catch { /* no such folder */ }
-  return found.sort((x, y) => (above(x[0], y[0]) ? -1 : 1))[0]?.[1];
+  return files().filter((f) => above(f[0], now)).sort((x, y) => (above(x[0], y[0]) ? -1 : 1))[0]?.[1];
+}
+/** What friends install is not in git. It comes along in the update file, on a side of its own, and is put where the deploy takes it from. Answers its version. */
+function installers() {
+  const want = version(join(root, "app/Cargo.toml")), dir = join(server, "site/download"), ref = "refs/raftmates/installers";
+  const have = () => { try { const l = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8")); return ["windows", "linux"].every((k) => !l[k] || statSync(join(dir, l[k].file)).size === l[k].size) ? l.version : null; } catch { return null; } };
+  if (have() === want || !existsSync(join(root, ".git"))) return have();
+  for (const f of new Set([given && place(given), merged, ...files().filter((x) => x[0] === want).map((x) => x[1])].filter((x) => x && existsSync(x)))) {
+    if (git("fetch", "-q", "--no-tags", "--no-write-fetch-head", f, `+refs/installers/${want}:${ref}`).status !== 0) continue;
+    mkdirSync(dir, { recursive: true });
+    // latest.json comes last: it says that the others are whole.
+    const l = git("ls-tree", "--name-only", ref).stdout.split("\n").filter((n) => /^[\w.-]+$/.test(n)).sort((x, y) => (x === "latest.json") - (y === "latest.json"));
+    for (const n of l) { const at = join(dir, n), fd = openSync(at + ".new", "w"), r = spawnSync("git", ["cat-file", "blob", `${ref}:${n}`], { cwd: root, stdio: ["ignore", fd, "ignore"] }); closeSync(fd); if (r.status !== 0) { rmSync(at + ".new"); stop("không lấy được bộ cài từ file cập nhật. Tải lại file rồi chạy lại."); } renameSync(at + ".new", at); }
+    git("update-ref", "-d", ref);
+    if (have() === want) { good(`Đã lấy bộ cài ${want} cho Windows và Linux từ file cập nhật (nằm ngoài git)`); break; }
+  }
+  return have();
 }
 /** Commits what was changed here, without secrets. */
 function save(me) {
@@ -154,6 +178,13 @@ async function cloudflare() {
     if (cf(["auth", "login"], { show: true }).status !== 0 || !who()) stop("chưa đăng nhập được Cloudflare. Chạy lại để thử lần nữa.");
   }
   good("Đã đăng nhập Cloudflare");
+  // The site offers what lies in server/site/download, and nothing else.
+  const code = version(join(root, "app/Cargo.toml"));
+  if (!apps) {
+    say(`Thư mục này chưa có bộ cài app. Deploy bây giờ thì trang của nhóm không còn chỗ tải app.\nĐể có lại: đặt file raftmates-${code}.bundle vào thư mục Tải xuống rồi chạy lại, hoặc tự build bằng app/tools/release.sh.`);
+    if (flag("--yes") || flag("-y")) stop("chưa deploy vì thiếu bộ cài.");
+    if (!(await ask("Vẫn deploy?", false))) return say("Chưa deploy.");
+  } else if (apps !== code) say(`Bộ cài vẫn là bản ${apps}, mã nguồn là ${code}. App chưa được mời cập nhật cho tới khi có bộ cài mới.`);
   const keyFile = join(server, "setup-key.txt"), first = !existsSync(keyFile);
   if (!(await ask("Deploy máy chủ lên Cloudflare bây giờ? Gói miễn phí là đủ, dữ liệu cũ được giữ nguyên.", true))) return say("Chưa deploy.");
   lines.pause();
