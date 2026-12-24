@@ -747,6 +747,8 @@ pub(crate) enum BackgroundTag {
     LinearGradient = 1,
     PatternSlash = 2,
     Checkerboard = 3,
+    /// Local patch (Raftmates): see [`crate::art`].
+    Art = 4,
 }
 
 /// A color space for color interpolation.
@@ -783,7 +785,7 @@ pub struct Background {
     pub(crate) gradient_angle_or_pattern_height: f32,
     pub(crate) colors: [LinearColorStop; 2],
     /// Padding for alignment for repr(C) layout.
-    pad: u32,
+    pub(crate) pad: u32,
 }
 
 impl std::fmt::Debug for Background {
@@ -805,6 +807,7 @@ impl std::fmt::Debug for Background {
                 "Checkerboard({:?}, {})",
                 self.solid, self.gradient_angle_or_pattern_height
             ),
+            BackgroundTag::Art => write!(f, "Art({:?})", self.colors),
         }
     }
 }
@@ -917,6 +920,11 @@ impl Background {
         }
     }
 
+    /// Local patch (Raftmates): whether this is [`crate::art`], which renderers draw by itself.
+    pub fn is_art(&self) -> bool {
+        self.tag == BackgroundTag::Art
+    }
+
     /// Use specified color space for color interpolation.
     ///
     /// <https://developer.mozilla.org/en-US/docs/Web/CSS/color-interpolation-method>
@@ -929,6 +937,10 @@ impl Background {
     pub fn opacity(&self, factor: f32) -> Self {
         let mut background = *self;
         background.solid = background.solid.opacity(factor);
+        // Local patch (Raftmates): the numbers of art are not colors.
+        if self.is_art() {
+            return background;
+        }
         background.colors = [
             self.colors[0].opacity(factor),
             self.colors[1].opacity(factor),
@@ -943,6 +955,7 @@ impl Background {
             BackgroundTag::LinearGradient => self.colors.iter().all(|c| c.color.is_transparent()),
             BackgroundTag::PatternSlash => self.solid.is_transparent(),
             BackgroundTag::Checkerboard => self.solid.is_transparent(),
+            BackgroundTag::Art => false,
         }
     }
 }

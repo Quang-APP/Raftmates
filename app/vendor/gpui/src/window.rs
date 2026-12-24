@@ -3391,9 +3391,22 @@ impl Window {
         self.on_next_frame(move |_, cx| cx.notify(entity));
     }
 
+    /// Local patch (Raftmates): lets [`crate::art`] on this window move again, without drawing any view.
+    pub fn wake_art(&self) {
+        if let Some(interval) = self.rendered_frame.scene.animation_frame_interval() {
+            self.scene_animation_interval.set(Some(interval));
+            self.platform_window.schedule_frame();
+            self.invalidator.wake_platform();
+        }
+    }
+
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
         let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
+        // Local patch (Raftmates): the scene may stop moving without being drawn again.
+        crate::art::advance();
+        self.scene_animation_interval
+            .set(self.rendered_frame.scene.animation_frame_interval());
     }
 
     /// Runs all callbacks scheduled via [`Self::on_next_frame`], returning how many ran.
@@ -5967,7 +5980,12 @@ impl Window {
         self.image_atlas_cache
             .record_painted(&data, frame_index, tile.texture_id, frame_bytes);
 
-        let visible_bounds_snapped = self.snap_bounds(visible_bounds);
+        // Local patch (Raftmates): what drifts slowly would jump from pixel to pixel.
+        let visible_bounds_snapped = if crate::art::loose() {
+            visible_bounds.scale(self.scale_factor())
+        } else {
+            self.snap_bounds(visible_bounds)
+        };
 
         let sub_tile = if visible_bounds == image_bounds {
             tile

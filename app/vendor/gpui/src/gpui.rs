@@ -20,6 +20,8 @@ pub extern crate subsecond;
 
 extern crate self as gpui;
 
+/// Local patch (Raftmates)
+pub mod art;
 pub mod colors;
 pub mod prelude;
 pub mod profiler;

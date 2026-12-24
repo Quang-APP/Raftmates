@@ -5,7 +5,8 @@ cbuffer GlobalParams: register(b0) {
     float subpixel_enhanced_contrast;
     uint is_bgr;
     float depth_scale;
-    uint2 global_pad;
+    float art_time;
+    uint global_pad;
 };
 
 cbuffer BatchParams: register(b1) {
@@ -1418,3 +1419,361 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= input.opacity * saturate(0.5 - distance);
     return color;
 }
+
+// --- art --- //
+
+// Local patch (Raftmates): written by app/tools/art.py. Change app/tools/art.txt instead.
+
+struct Mood {
+    float3 a;
+    float3 b;
+    float3 c;
+    float3 d;
+    float3 sun;
+    float3 glow;
+    float3 shade;
+    float3 lit;
+    float3 deep;
+    float3 deep2;
+    float3 shine;
+    float3 far_isle;
+    float3 near_isle;
+    float3 haze;
+    float3 foam;
+    float sun_up;
+    float sun_size;
+    float halo;
+    float clouds;
+    float night;
+    float mist;
+    float path;
+};
+
+Mood mood_of(float k) {
+    Mood m;
+    if (k < 0.5) { // sunset
+        m.a = float3(1.000, 0.800, 0.600);
+        m.b = float3(0.969, 0.600, 0.451);
+        m.c = float3(0.329, 0.502, 0.502);
+        m.d = float3(0.055, 0.235, 0.235);
+        m.sun = float3(1.000, 0.961, 0.839);
+        m.glow = float3(1.000, 0.620, 0.322);
+        m.shade = float3(0.929, 0.502, 0.420);
+        m.lit = float3(1.000, 0.859, 0.702);
+        m.deep = float3(0.075, 0.361, 0.349);
+        m.deep2 = float3(0.039, 0.239, 0.243);
+        m.shine = float3(0.043, 0.227, 0.204);
+        m.far_isle = float3(0.800, 0.561, 0.471);
+        m.near_isle = float3(0.329, 0.420, 0.412);
+        m.haze = float3(1.000, 0.780, 0.580);
+        m.foam = float3(0.859, 0.969, 0.929);
+        m.sun_up = 62.00;
+        m.sun_size = 40.00;
+        m.halo = 1.00;
+        m.clouds = 1.00;
+        m.night = 0.00;
+        m.mist = 0.00;
+        m.path = 1.00;
+    } else if (k < 1.5) { // aurora
+        m.a = float3(0.247, 0.435, 0.525);
+        m.b = float3(0.153, 0.286, 0.435);
+        m.c = float3(0.086, 0.141, 0.302);
+        m.d = float3(0.039, 0.059, 0.165);
+        m.sun = float3(0.965, 0.969, 1.000);
+        m.glow = float3(0.498, 0.608, 0.847);
+        m.shade = float3(0.114, 0.173, 0.333);
+        m.lit = float3(0.239, 0.333, 0.514);
+        m.deep = float3(0.071, 0.204, 0.353);
+        m.deep2 = float3(0.039, 0.102, 0.220);
+        m.shine = float3(0.051, 0.227, 0.227);
+        m.far_isle = float3(0.165, 0.259, 0.396);
+        m.near_isle = float3(0.063, 0.106, 0.220);
+        m.haze = float3(0.290, 0.498, 0.580);
+        m.foam = float3(0.749, 0.890, 0.949);
+        m.sun_up = 250.00;
+        m.sun_size = 26.00;
+        m.halo = 0.55;
+        m.clouds = 0.35;
+        m.night = 1.00;
+        m.mist = 0.00;
+        m.path = 0.75;
+    } else if (k < 2.5) { // dawn
+        m.a = float3(1.000, 0.890, 0.816);
+        m.b = float3(1.000, 0.761, 0.741);
+        m.c = float3(0.776, 0.643, 0.812);
+        m.d = float3(0.498, 0.561, 0.776);
+        m.sun = float3(1.000, 0.980, 0.941);
+        m.glow = float3(1.000, 0.718, 0.627);
+        m.shade = float3(0.835, 0.608, 0.722);
+        m.lit = float3(1.000, 0.941, 0.918);
+        m.deep = float3(0.478, 0.525, 0.671);
+        m.deep2 = float3(0.290, 0.341, 0.533);
+        m.shine = float3(0.353, 0.267, 0.439);
+        m.far_isle = float3(0.851, 0.663, 0.741);
+        m.near_isle = float3(0.604, 0.525, 0.682);
+        m.haze = float3(1.000, 0.863, 0.812);
+        m.foam = float3(1.000, 0.965, 0.973);
+        m.sun_up = 44.00;
+        m.sun_size = 34.00;
+        m.halo = 1.10;
+        m.clouds = 0.90;
+        m.night = 0.00;
+        m.mist = 0.45;
+        m.path = 0.80;
+    } else if (k < 3.5) { // tropic
+        m.a = float3(0.851, 0.961, 0.969);
+        m.b = float3(0.624, 0.878, 0.941);
+        m.c = float3(0.302, 0.706, 0.902);
+        m.d = float3(0.102, 0.498, 0.816);
+        m.sun = float3(1.000, 0.996, 0.949);
+        m.glow = float3(1.000, 0.941, 0.753);
+        m.shade = float3(0.737, 0.863, 0.933);
+        m.lit = float3(1.000, 1.000, 1.000);
+        m.deep = float3(0.090, 0.639, 0.710);
+        m.deep2 = float3(0.031, 0.498, 0.624);
+        m.shine = float3(0.165, 0.561, 0.502);
+        m.far_isle = float3(0.525, 0.765, 0.824);
+        m.near_isle = float3(0.247, 0.561, 0.525);
+        m.haze = float3(0.894, 0.984, 0.980);
+        m.foam = float3(1.000, 1.000, 1.000);
+        m.sun_up = 265.00;
+        m.sun_size = 34.00;
+        m.halo = 1.10;
+        m.clouds = 1.25;
+        m.night = 0.00;
+        m.mist = 0.00;
+        m.path = 0.90;
+    } else { // ink
+        m.a = float3(0.945, 0.925, 0.878);
+        m.b = float3(0.902, 0.878, 0.827);
+        m.c = float3(0.827, 0.816, 0.776);
+        m.d = float3(0.725, 0.729, 0.706);
+        m.sun = float3(0.820, 0.251, 0.184);
+        m.glow = float3(0.941, 0.851, 0.769);
+        m.shade = float3(0.765, 0.757, 0.722);
+        m.lit = float3(0.965, 0.949, 0.910);
+        m.deep = float3(0.612, 0.639, 0.624);
+        m.deep2 = float3(0.373, 0.416, 0.412);
+        m.shine = float3(0.110, 0.141, 0.137);
+        m.far_isle = float3(0.761, 0.769, 0.741);
+        m.near_isle = float3(0.427, 0.463, 0.455);
+        m.haze = float3(0.957, 0.937, 0.894);
+        m.foam = float3(0.984, 0.976, 0.949);
+        m.sun_up = 150.00;
+        m.sun_size = 46.00;
+        m.halo = 0.25;
+        m.clouds = 0.00;
+        m.night = 0.00;
+        m.mist = 1.00;
+        m.path = 0.22;
+    }
+    return m;
+}
+
+// Like smoothstep, and it may also run downwards.
+float art_step(float a, float b, float x) { float k = clamp((x - a) / (b - a), 0.0, 1.0); return k * k * (3.0 - 2.0 * k); }
+float art_hash(float2 p) { float2 q = frac(p * float2(0.1031, 0.1130)); float2 r = q + dot(q, q.yx + 33.33); return frac((r.x + r.y) * r.x * 7.13); }
+float art_noise(float2 p) {
+    float2 i = floor(p); float2 f = frac(p); float2 u = f * f * (3.0 - 2.0 * f);
+    return lerp(lerp(art_hash(i), art_hash(i + float2(1.0, 0.0)), u.x), lerp(art_hash(i + float2(0.0, 1.0)), art_hash(i + float2(1.0, 1.0)), u.x), u.y);
+}
+float art_cloud(float2 p0) {
+    float2 p = p0; float a = 0.5; float s = 0.0;
+    for (int i = 0; i < 4; i++) { s += a * art_noise(p); p = float2(p.x * 1.6 + p.y * 1.2, p.y * 1.6 - p.x * 1.2) + 7.3; a *= 0.5; }
+    return s;
+}
+
+// The sky, from 0 at the horizon to 1 at the top.
+float3 sea_sky(Mood m, float h) {
+    float3 k = lerp(lerp(m.a, m.b, art_step(0.0, 0.16, h)), m.c, art_step(0.10, 0.42, h));
+    return lerp(k, m.d, art_step(0.32, 0.95, h));
+}
+// Curtains of light: a wandering line, bright at its foot and drawn out upwards in fine rays.
+float3 sea_aurora(float x, float y, float t) {
+    float3 col = float3(0.0, 0.0, 0.0);
+    for (int i = 0; i < 3; i++) {
+        float k = float(i); float q = x * (1.0 + k * 0.23) + k * 3.7;
+        float foot = 0.30 + k * 0.13 + 0.10 * sin(q * 1.9 + t * 0.11 + k) + 0.07 * sin(q * 4.3 - t * 0.17) + 0.05 * (art_noise(float2(q * 3.0, t * 0.10 + k * 5.0)) - 0.5);
+        float up = y - foot; float long = 0.26 + 0.20 * art_noise(float2(q * 2.1 + 9.0, t * 0.13 + k));
+        float rays = 0.45 + 1.35 * art_noise(float2(q * 26.0 + sin(up * 5.0) * 0.4, t * 0.35 + k * 9.0)) * art_noise(float2(q * 7.0 - t * 0.12, k * 4.0));
+        float body = art_step(-0.018, 0.022, up) * exp(-max(up, 0.0) / long * 2.6) * rays * art_step(0.12, 0.55, art_noise(float2(q * 1.3 - t * 0.05, 2.0 + k * 6.0)));
+        col += body * lerp(float3(0.16, 0.95, 0.62), float3(0.52, 0.28, 0.95), art_step(0.02, 0.34, up)) * (0.80 - k * 0.20);
+    }
+    return col;
+}
+// The slope of a few waves that travel in different directions, and their height. `near` lets the fine ones through.
+float3 sea_waves(float2 p, float t, float near) {
+    float2 s = float2(0.0, 0.0); float h = 0.0; float f = 1.0; float a = 0.5; float2 d = float2(0.35, 0.94); float2 q = p;
+    for (int i = 0; i < 10; i++) {
+        float w = exp2(-f * 0.10 / near); float x = dot(q, d) * f + t * (0.9 + 0.55 * sqrt(f)); float e = exp(sin(x) - 1.0);
+        s += d * (e * cos(x) * a * f * w); h += e * a * w; q += d * (e * cos(x) * a * 0.42);
+        f *= 1.47; a *= 0.70; d = float2(d.x * -0.737 - d.y * 0.675, d.x * 0.675 + d.y * -0.737);
+    }
+    return float3(s, h);
+}
+// p: pixels from the top left of a picture of this size. horizon and sun: parts of it. raft: the middle of its waterline and half its width, 0 without one. u: pixels in a unit.
+float3 sea(float2 p, float2 size, float t, float horizon, float sun, float3 raft, float u, float mood) {
+    Mood m = mood_of(mood);
+    float hy = size.y * horizon; float3 col = float3(0.0, 0.0, 0.0);
+    float2 sp = float2(size.x * sun, hy - min(m.sun_up * u, hy * 0.62)); float x = p.x / u;
+    if (p.y < hy) {
+        float h = (hy - p.y) / hy; float y = (hy - p.y) / u; float ds = distance(p, sp) / u;
+        col = sea_sky(m, h) + m.glow * (m.halo * (0.42 * exp(-ds / 105.0) + 0.10 * exp(-ds / 420.0)) * (1.0 - 0.75 * m.mist));
+        if (m.night > 0.0) {
+            float2 g = float2(x, y) / 13.0; float2 id = floor(g); float n = art_hash(id); float2 o = (float2(art_hash(id + 7.7), art_hash(id + 3.3)) - 0.5) * 0.7;
+            float big = max(0.045 + 0.075 * frac(n * 37.0), 0.045 / u); float twinkle = 0.65 + 0.35 * sin(t * (0.8 + 2.0 * frac(n * 91.0)) + n * 60.0);
+            col += float3(0.80, 0.88, 1.0) * (step(0.80, n) * art_step(big, big * 0.2, length(frac(g) - 0.5 - o)) * twinkle * art_step(0.08, 0.5, h));
+            col += sea_aurora(x / 620.0, h * 1.02, t);
+        }
+        if (m.clouds > 0.0) {
+            // Banks that lie flat and are lit from below.
+            float2 cp = float2(x / 210.0 + t * 0.012, h * 7.5 * hy / (420.0 * u)) * float2(1.0, 1.5) + 3.1;
+            float n = art_cloud(cp); float n2 = art_cloud(cp + float2(0.08, 0.32));
+            float cover = art_step(0.50 - 0.24 * max(m.clouds - 1.0, 0.0), 0.72, n) * art_step(0.02, 0.20, h) * (1.0 - art_step(0.62, 0.98, h)) * min(m.clouds, 1.0);
+            float lit = clamp(0.55 + (n - n2) * 5.0, 0.0, 1.0);
+            col = lerp(col, lerp(m.shade, m.lit, lit) * lerp(1.0, 0.62, art_step(0.25, 0.8, h) * step(m.clouds, 1.0)), cover * 0.78);
+        }
+        col = lerp(col, m.sun * (1.0 - 0.10 * m.night * art_noise((p - sp) / (u * 7.0))), art_step(m.sun_size + 1.0 / u, m.sun_size - 1.0 / u, ds));
+        // Islands, paler the farther they are.
+        float soft = 0.6 / min(u, 1.0);
+        float far = 26.0 * art_step(0.42, 0.8, art_noise(float2(x / 170.0 + 11.0, 2.0))) * (0.7 + 0.5 * art_cloud(float2(x / 34.0, 5.0)));
+        float nigh = 46.0 * art_step(0.55, 0.95, art_noise(float2(x / 230.0 + 4.3, 9.0))) * (0.6 + 0.7 * art_cloud(float2(x / 22.0, 1.0)));
+        col = lerp(col, m.far_isle, art_step(-soft, soft, far - y) * step(0.6, far) * 0.75);
+        col = lerp(col, m.near_isle, art_step(-soft, soft, nigh - y) * step(0.6, nigh) * 0.9);
+        if (m.mist > 0.5) {
+            // Ink on paper: ranges behind ranges, each sunk in mist.
+            for (int i = 0; i < 4; i++) {
+                float k = float(i); float top = (150.0 - k * 34.0) * (0.35 + 0.95 * art_cloud(float2(x / (150.0 - k * 22.0) + k * 17.3, 3.0 + k))) * art_step(0.30, 0.75, art_noise(float2(x / (330.0 - k * 30.0) + k * 5.1, 8.0 + k)) + 0.14);
+                float wet = 0.72 + 0.28 * art_cloud(float2(x / 26.0, y / 40.0 + k * 9.0));
+                col = lerp(col, lerp(m.a, m.near_isle, (0.30 + 0.22 * k) * wet), art_step(-soft, soft, top - y) * art_step(0.0, 1.0, y / max(top, 1.0) * 1.1 + 0.05) * 0.92);
+            }
+        }
+        col = lerp(col, m.haze, 0.55 * exp(-y / (7.0 + 26.0 * m.mist)));
+    } else {
+        float y = (p.y - hy) / u + 1.0; float z = 210.0 / y; // farther up the picture is farther away
+        float2 q = float2((p.x - size.x * 0.5) / u * z / 62.0, z * 9.0);
+        float near = clamp((y * y / 30000.0 + y / 700.0) * min(u, 1.0), 0.02, 3.5); float3 w = sea_waves(q, t, near);
+        float3 n = normalize(float3(-w.x * 0.42, 1.0, -w.y * 0.42));
+        float3 v = normalize(float3((p.x - size.x * 0.5) / (900.0 * u), 0.20 + y / 620.0, 1.0));
+        float mirror = 0.04 + 0.96 * pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 4.0);
+        float up = clamp(0.12 + y / 420.0 + w.y * 0.16 + n.x * 0.2, 0.0, 1.0);
+        col = lerp(lerp(m.deep, m.deep2, art_step(20.0, 330.0, y)) + m.shine * (art_step(0.65, 1.9, w.z) * 0.8), sea_sky(m, up), clamp(mirror * 1.05, 0.0, 0.92));
+        // The path of the light, broken up by the waves.
+        float dx = (p.x - sp.x) / (u * (30.0 + y * 0.30)); float glint = m.path * exp(-dx * dx) * art_step(0.34, 0.95, w.x * 0.40 - w.y * 0.55 + 0.30 + 0.45 * exp(-y / 34.0));
+        col += lerp(m.sun, m.glow, 0.6) * (glint * (0.85 * exp(-y / 260.0) + 0.12));
+        if (m.night > 0.0) { col += sea_aurora(x / 620.0 + w.x * 0.03, y / 330.0 + 0.10, t) * 0.30; }
+        col = lerp(col, m.foam, art_step(1.35, 1.75, w.z + 0.45 * (art_noise(q * 5.0 + t * 0.3) - 0.5)) * art_step(60.0, 260.0, y) * 0.35);
+        if (raft.z != 0.0) { // less than nothing: some other thing floats there
+            float2 e = (p - raft.xy) / abs(raft.z); float real = step(0.0, raft.z); float wob = w.x * 0.05;
+            // Its reflection, with the sails in it, and the foam around the logs.
+            float r = e.y / 0.95; float body = art_step(1.03, 0.90, abs(e.x + wob)) * art_step(0.26, 0.05, e.y) * step(-0.05, e.y);
+            col = lerp(col, m.deep2 * 0.55 + float3(0.10, 0.07, 0.03), body * 0.72);
+            float sail = art_step(0.0, 0.06, 0.60 * (1.0 - r) - abs(e.x + wob * 1.6 - 0.12 * (1.0 - r))) * art_step(0.16, 0.30, e.y) * art_step(0.98, 0.30, e.y);
+            col = lerp(col, lerp(float3(0.90, 0.80, 0.70), float3(0.93, 0.40, 0.24), art_step(-0.03, 0.03, e.x + wob * 1.6 + 0.02)), sail * real * (0.34 - 0.20 * m.night) * (0.55 + 0.45 * sin(e.y * 46.0 + t * 2.2 + w.x * 1.5)));
+            if (m.night > 0.0) { // the lantern, in the water
+                float2 l = (e - float2(0.90 + wob * 2.0, 0.42)) * float2(9.0, 2.4);
+                col += float3(1.0, 0.66, 0.25) * (exp(-dot(l, l)) * step(0.0, e.y) * real * (0.45 + 0.35 * sin(e.y * 40.0 + t * 2.0 + w.x)));
+            }
+            float ring = abs(length(float2(e.x, (e.y - 0.015) * 7.5)) - 1.05 - 0.05 * sin(t * 1.3)); float bits = art_noise(float2(e.x * 13.0 - t * 0.5, e.y * 60.0 + t * 0.2));
+            col = lerp(col, m.foam, art_step(0.16, 0.0, ring) * art_step(0.25, 0.75, bits) * step(-0.03, e.y) * 0.8);
+        }
+        col = lerp(col, m.haze, 0.45 * exp(-y / (9.0 + 40.0 * m.mist)));
+    }
+    return clamp(col, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+}
+
+// A person without a picture: a glass ball with currents of colour in it. q: from the middle, 1 at the edge.
+float3 marble(float2 q, float t, float seed, float3 base, float3 bright, float3 dark) {
+    float r2 = min(dot(q, q), 1.0); float2 bulge = q * (0.62 + 0.38 * r2);
+    float2 v = bulge * 1.35 + float2(seed * 17.3, seed * 9.1);
+    float a = art_cloud(v + float2(t * 0.10, t * 0.05)); float b = art_cloud(v * 1.2 + float2(a * 2.2 - t * 0.07, a * 1.7 + 3.1));
+    float c = art_cloud(v * 1.7 + float2(b * 2.0, 5.2 - b * 1.6 + t * 0.06));
+    float3 col = lerp(base, bright, art_step(0.42, 0.78, b) * 0.85);
+    col = lerp(col, dark, art_step(0.52, 0.80, c) * 0.62);
+    float vein = abs(frac(b * 3.0 + a) - 0.5); col += (bright - base * 0.4) * (art_step(0.10, 0.0, vein) * 0.22);
+    col = lerp(col, base, 0.62 * exp(-r2 * 2.4)); // quiet behind the letters
+    col *= 1.06 - 0.36 * r2 * r2;
+    // Light from the upper left, and what the ball gathers at the far side.
+    float2 l = q - float2(-0.36, -0.46); col += float3(1.0, 1.0, 1.0) * (0.50 * exp(-dot(l, l) * 13.0));
+    float2 e = q - float2(0.42, 0.52); col += bright * (0.26 * exp(-dot(e, e) * 5.0));
+    return clamp(col, float3(0.0, 0.0, 0.0), float3(1.0, 1.0, 1.0));
+}
+
+float art_turn(float2 q) { return atan2(q.x, -q.y) / 6.2831853; } // around the clock, -0.5 to 0.5, 0 at the top
+float art_line(float2 q, float2 a, float2 b) { float2 d = b - a; return length(q - a - d * clamp(dot(q - a, d) / dot(d, d), 0.0, 1.0)); }
+// The sign of a status, in its colour with how much covers the page. q: from the middle, 1 at half the size. px: a pixel in that measure.
+// kind: 0 triage, 1 backlog, 2 to do, 3 started, 4 done, 5 canceled. level: how full. sweep: a light goes round. pop: seconds since it was done.
+float4 status_sign(float2 q, float t, float px, float3 color, float kind, float level, float sweep, float pop) {
+    float r = length(q); float turn = art_turn(q); float edge = 0.80; float thick = max(0.115, 0.75 * px);
+    float a = 0.0; float3 c = color;
+    float ring = clamp((thick - abs(r - edge)) / px + 0.5, 0.0, 1.0);
+    if (kind < 0.5) {
+        float beat = 0.5 + 0.5 * sin(t * 2.6); a = max(ring * (0.75 + 0.25 * beat), clamp((0.24 + 0.09 * beat - r) / px + 0.5, 0.0, 1.0));
+    } else if (kind < 1.5) {
+        float k = abs(frac((turn + 0.5) * 8.0 + t * 0.22) - 0.5) * 2.0; a = ring * clamp((0.60 - k) * 6.2831853 * edge / 16.0 / px + 0.5, 0.0, 1.0);
+    } else if (kind < 2.5) {
+        a = ring;
+    } else if (kind < 3.5) {
+        // A glass with water in it that never quite comes to rest.
+        float inner = clamp((0.585 - r) / px + 0.5, 0.0, 1.0); float top = 0.60 - 1.20 * level;
+        float front = top + 0.085 * sin(q.x * 4.6 + t * 2.3) + 0.03 * sin(q.x * 9.0 - t * 1.7); float behind = top - 0.05 + 0.085 * sin(q.x * 4.1 - t * 1.9 + 2.0);
+        float f = clamp((q.y - front) / px + 0.5, 0.0, 1.0); float b = clamp((q.y - behind) / px + 0.5, 0.0, 1.0);
+        a = max(ring, inner * max(f, b * 0.45));
+        float rise = frac(t * 0.45); float bubble = length(q - float2(0.18 * sin(t * 0.9), 0.52 - rise * 1.2 * level)); c = lerp(c, float3(1.0, 1.0, 1.0), inner * f * art_step(0.13, 0.06, bubble) * (1.0 - rise) * 0.6);
+        if (sweep > 0.0) { float tail = frac(turn - t * 0.38); c = lerp(c, float3(1.0, 1.0, 1.0), ring * art_step(0.62, 1.0, tail) * 0.75); a = max(a, ring * (0.45 + 0.55 * art_step(0.3, 1.0, tail))); }
+    } else {
+        // It springs up once, then stands. Now and then a gleam runs over it.
+        float s = 1.0 + 0.30 * exp(-pop * 5.0) * cos(pop * 11.0) - 1.0 * exp(-pop * 14.0); float2 k = q / max(s, 0.05); float kr = length(k);
+        float disc = clamp((0.90 - kr) / px + 0.5, 0.0, 1.0); float mark = 1.0;
+        if (kind < 4.5) { mark = min(art_line(k, float2(-0.40, 0.03), float2(-0.11, 0.32)), art_line(k, float2(-0.11, 0.32), float2(0.42, -0.27))); }
+        else { mark = min(art_line(k, float2(-0.29, -0.29), float2(0.29, 0.29)), art_line(k, float2(-0.29, 0.29), float2(0.29, -0.29))); }
+        float cut = clamp((mark - 0.10) / px + 0.5, 0.0, 1.0); a = disc * cut;
+        if (kind < 4.5) { float g = q.x + q.y * 0.5 + 2.2 - frac(t * 0.16) * 14.0; c = lerp(c, float3(1.0, 1.0, 1.0), exp(-g * g * 16.0) * 0.55); }
+    }
+    return float4(c, a);
+}
+// Rings on the water, going out from the middle once. part: 0 to 1.
+float ripple(float2 q, float px, float part) {
+    float r = length(q); float a = art_step(0.09, 0.0, abs(r - part)) + 0.55 * art_step(0.07, 0.0, abs(r - part * 0.62));
+    return clamp(a, 0.0, 1.0) * (1.0 - part) * (1.0 - part) * art_step(1.0, 0.9, r);
+}
+// The app's own mark, the size of a tile: behind the raft there are the sky, the sun and a wave, before it another one.
+float mark_wave(float x, float base, float high, float turn, float rate) { return base + high * (sin((x * rate + turn) * 6.2831853) + 0.28 * sin((x * rate * 2.0 + turn * 1.7) * 6.2831853)); }
+float4 mark(float2 p, float px, float t, float front) {
+    float foam = max(0.011, px * 0.8);
+    if (front > 0.5) {
+        float e = mark_wave(p.x, 0.815, 0.026, 0.05 + t * 0.10, 1.25); float y = p.y - e;
+        float3 c = lerp(float3(0.216, 0.722, 0.667), float3(0.047, 0.290, 0.302), pow(clamp(y / 0.19, 0.0, 1.0), 0.7));
+        c = lerp(c, float3(0.92, 1.0, 0.965), exp(-(y - foam) * (y - foam) / (foam * foam)) * 0.95); return float4(c, clamp(y / px + 0.5, 0.0, 1.0));
+    }
+    float h = p.y + 0.02 * sin(p.x * 4.0);
+    float3 col = lerp(lerp(float3(0.051, 0.267, 0.278), float3(0.169, 0.490, 0.475), art_step(0.0, 0.30, h)), lerp(float3(0.949, 0.522, 0.373), float3(1.0, 0.749, 0.471), art_step(0.50, 0.66, h)), art_step(0.30, 0.50, h));
+    float d = distance(p, float2(0.665, 0.42 + 0.008 * sin(t * 0.7))); col += float3(1.0, 0.69, 0.376) * (0.55 * exp(-pow(d / 0.20, 1.4)) + 0.12 * exp(-d / 0.35));
+    col = lerp(col, lerp(float3(1.0, 0.953, 0.788), float3(1.0, 0.812, 0.471), clamp((p.y - 0.25) / 0.45, 0.0, 1.0)), clamp((0.255 - d) / px + 0.5, 0.0, 1.0));
+    float y = p.y - mark_wave(p.x, 0.69, 0.018, 0.62 - t * 0.07, 1.1); float3 c = lerp(lerp(float3(0.184, 0.620, 0.588), float3(0.082, 0.376, 0.369), clamp(y / 0.31, 0.0, 1.0)), float3(0.75, 0.953, 0.902), exp(-(y - foam) * (y - foam) / (foam * foam)) * 0.8);
+    return float4(lerp(col, c, clamp(y / px + 0.5, 0.0, 1.0)), 1.0);
+}
+
+// What the app asked for, see art.rs. p: from the top left corner, size: of the box, k: which art, n0 to n2: its numbers, solid: its colour.
+float4 art(float2 p, float2 size, float t, float k, float4 n0, float4 n1, float n2, float4 solid) {
+    if (k < 0.5) {
+        float3 col = sea(p, size, t, n0.x, n0.y, float3(n2, n1.x, n1.y), n0.z, n1.z);
+        return float4(lerp(solid.rgb, col * n1.w, art_step(0.0, 1.0, p.y / size.y / max(n0.w, 0.001))), solid.a);
+    }
+    float2 q = (p - size * 0.5) / (size.x * 0.5); float px = 2.0 / size.x;
+    if (k < 1.5) { return float4(marble(q, t * n2, n0.x, solid.rgb, n0.yzw, n1.xyz), solid.a); }
+    if (k < 2.5) { float4 c = status_sign(q, t, px, solid.rgb, n0.x, n0.y, n0.z, max(t - n0.w, 0.0)); return float4(c.rgb, c.a * solid.a); }
+    if (k > 3.5) { float4 c = mark(p / size, 1.0 / size.x, t, n0.x); return float4(c.rgb, c.a * solid.a); }
+    return float4(solid.rgb, solid.a * ripple(q, px, clamp((t - n0.x) / n0.y, 0.0, 1.0)));
+}
+float4 art_fragment(QuadFragmentInput input): SV_Target {
+    Quad quad = quads[input.quad_id];
+    Background b = quad.background;
+    Hsla n0 = b.colors[0].color;
+    Hsla n1 = b.colors[1].color;
+    float4 c = art(input.position.xy - quad.bounds.origin, quad.bounds.size, art_time + b.gradient_angle_or_pattern_height, b.colors[1].percentage, float4(n0.h, n0.s, n0.l, n0.a), float4(n1.h, n1.s, n1.l, n1.a), b.colors[0].percentage, input.background.color0);
+    float grain = dither_offset(input.position.xy) / 255.0;
+    float cover = saturate(0.5 - quad_sdf(input.position.xy, quad.bounds, quad.corner_radii));
+    return float4(saturate(c.rgb + grain), c.a * cover);
+}
+// --- end of art --- //

@@ -14,7 +14,7 @@ use std::cell::RefCell;
 use std::num::NonZeroU64;
 use std::ops::Range;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 const MAX_INSTANCE_BUFFER_SIZE: u64 = 256 * 1024 * 1024;
 
@@ -67,7 +67,8 @@ struct GlobalParams {
     depth_scale: f32,
     quad_count: u32,
     premultiplied_alpha: u32,
-    pad: u32,
+    /// Local patch (Raftmates): the clock of `gpui::art`.
+    time: f32,
 }
 
 const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
@@ -122,8 +123,25 @@ pub struct WgpuSurfaceConfig {
     pub preferred_present_mode: Option<wgpu::PresentMode>,
 }
 
+/// Local patch (Raftmates): scenes with art are presented again as long as one of these is around.
+struct LoadingArt;
+impl LoadingArt {
+    fn new() -> Self {
+        gpui::art::loading(true);
+        Self
+    }
+}
+impl Drop for LoadingArt {
+    fn drop(&mut self) {
+        gpui::art::loading(false);
+    }
+}
+
 struct WgpuPipelines {
     quads: wgpu::RenderPipeline,
+    /// Local patch (Raftmates)
+    art: Arc<OnceLock<wgpu::RenderPipeline>>,
+    make_art: Option<Box<dyn FnOnce() + Send>>,
     opaque_quads: wgpu::RenderPipeline,
     shadows: wgpu::RenderPipeline,
     path_tiles: wgpu::RenderPipeline,
@@ -269,6 +287,73 @@ pub struct WgpuRenderer {
     observed_error_generation: u64,
     last_surface_error: Option<String>,
     needs_redraw: bool,
+}
+
+/// Local patch (Raftmates): was a closure, but the pipeline for art is made on a thread of its own.
+#[allow(clippy::too_many_arguments)]
+fn make_pipeline(
+    device: &wgpu::Device,
+    name: &str,
+    vs_entry: &str,
+    fs_entry: &str,
+    globals_layout: &wgpu::BindGroupLayout,
+    data_layout: &wgpu::BindGroupLayout,
+    texture_layout: Option<&wgpu::BindGroupLayout>,
+    topology: wgpu::PrimitiveTopology,
+    color_targets: &[Option<wgpu::ColorTargetState>],
+    depth_write_enabled: bool,
+    module: &wgpu::ShaderModule,
+) -> wgpu::RenderPipeline {
+    let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
+    bind_group_layouts.extend(texture_layout.map(Some));
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(&format!("{name}_layout")),
+        bind_group_layouts: &bind_group_layouts,
+        immediate_size: 0,
+    });
+
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(name),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module,
+            entry_point: Some(vs_entry),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module,
+            entry_point: Some(fs_entry),
+            targets: color_targets,
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology,
+            strip_index_format: None,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: None,
+            polygon_mode: wgpu::PolygonMode::Fill,
+            unclipped_depth: false,
+            conservative: false,
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(depth_write_enabled),
+            depth_compare: Some(wgpu::CompareFunction::Greater),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+/// Local patch (Raftmates): the shader without its longest part, and that is what the first window waits for.
+fn without_art(source: &str) -> String {
+    let (before, rest) = source.split_once("// --- art --- //").expect("the mark of art");
+    let (_, after) = rest.split_once("// --- end of art --- //").expect("the end of art");
+    format!("{before}{after}")
 }
 
 impl WgpuRenderer {
@@ -761,13 +846,13 @@ impl WgpuRendererCore {
         };
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("gpui_shaders"),
-            source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+            source: wgpu::ShaderSource::Wgsl(without_art(shader_source).into()),
         });
 
         let subpixel_shader_module = if dual_source_blending {
             Some(device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("gpui_subpixel_shaders"),
-                source: wgpu::ShaderSource::Wgsl(subpixel_shader_source.into()),
+                source: wgpu::ShaderSource::Wgsl(without_art(subpixel_shader_source).into()),
             }))
         } else {
             None
@@ -796,49 +881,19 @@ impl WgpuRendererCore {
                                color_targets: &[Option<wgpu::ColorTargetState>],
                                depth_write_enabled: bool,
                                module: &wgpu::ShaderModule| {
-            let mut bind_group_layouts = vec![Some(globals_layout), Some(data_layout)];
-            bind_group_layouts.extend(texture_layout.map(Some));
-            let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(&format!("{name}_layout")),
-                bind_group_layouts: &bind_group_layouts,
-                immediate_size: 0,
-            });
-
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(name),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module,
-                    entry_point: Some(vs_entry),
-                    buffers: &[],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module,
-                    entry_point: Some(fs_entry),
-                    targets: color_targets,
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    strip_index_format: None,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    unclipped_depth: false,
-                    conservative: false,
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write_enabled),
-                    depth_compare: Some(wgpu::CompareFunction::Greater),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
+            make_pipeline(
+                device,
+                name,
+                vs_entry,
+                fs_entry,
+                globals_layout,
+                data_layout,
+                texture_layout,
+                topology,
+                color_targets,
+                depth_write_enabled,
+                module,
+            )
         };
 
         let quads = create_pipeline(
@@ -853,6 +908,37 @@ impl WgpuRendererCore {
             false,
             &shader_module,
         );
+
+        // Local patch (Raftmates): art has a pipeline of its own, so all other quads stay as light as they were. Drivers
+        // take long over its shader, so it is made on the side after the
+        // first frame, and until then art is left out.
+        let art = Arc::new(OnceLock::new());
+        let make_art: Box<dyn FnOnce() + Send> = Box::new({
+            let loading = LoadingArt::new();
+            let (art, device) = (art.clone(), device.clone());
+            let (globals, instances) = (layouts.globals.clone(), layouts.instances.clone());
+            let color_target = color_target.clone();
+            move || {
+                let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("art_shaders"),
+                    source: wgpu::ShaderSource::Wgsl(shader_source.into()),
+                });
+                let _ = art.set(make_pipeline(
+                    &device,
+                    "art",
+                    "vs_quad",
+                    "fs_art",
+                    &globals,
+                    &instances,
+                    None,
+                    wgpu::PrimitiveTopology::TriangleStrip,
+                    &[Some(color_target)],
+                    false,
+                    &module,
+                ));
+                drop(loading);
+            }
+        });
 
         let opaque_quads = create_pipeline(
             "opaque_quads",
@@ -985,6 +1071,8 @@ impl WgpuRendererCore {
 
         WgpuPipelines {
             quads,
+            art,
+            make_art: Some(make_art),
             opaque_quads,
             shadows,
             path_tiles,
@@ -1168,6 +1256,10 @@ impl WgpuRenderer {
         }
 
         core.resources.queue.present(frame);
+        // Local patch (Raftmates)
+        if let Some(make) = core.resources.pipelines.make_art.take() {
+            std::thread::spawn(make);
+        }
         #[cfg(not(target_family = "wasm"))]
         if core.atlas.take_dropped_textures() {
             core.atlas.schedule_reclaim_poll();
@@ -1405,7 +1497,7 @@ impl WgpuRendererCore {
             depth_scale,
             quad_count: scene.quads.len() as u32,
             premultiplied_alpha: self.resources().pipelines.premultiplied_alpha as u32,
-            pad: 0,
+            time: gpui::art::time(),
         };
         self.resources().queue.write_buffer(
             &self.resources().globals_buffer,
@@ -1493,12 +1585,26 @@ impl WgpuRendererCore {
                 match batch {
                     PrimitiveBatch::Quads(range) => {
                         quad_cursor += range.len() as u32;
-                        self.draw_instances(
-                            &instance_bindings.quads,
-                            &self.resources().pipelines.quads,
-                            instance_range(range),
-                            &mut pass,
-                        )
+                        // Local patch (Raftmates)
+                        let is_art = |quad: &gpui::Quad| quad.background.is_art();
+                        let mut start = range.start;
+                        for part in scene.quads[range].chunk_by(|a, b| is_art(a) == is_art(b)) {
+                            let pipelines = &self.resources().pipelines;
+                            let pipeline = if is_art(&part[0]) {
+                                pipelines.art.get()
+                            } else {
+                                Some(&pipelines.quads)
+                            };
+                            if let Some(pipeline) = pipeline {
+                                self.draw_instances(
+                                    &instance_bindings.quads,
+                                    pipeline,
+                                    instance_range(start..start + part.len()),
+                                    &mut pass,
+                                );
+                            }
+                            start += part.len();
+                        }
                     }
                     PrimitiveBatch::Shadows(range) => self.draw_instances(
                         &instance_bindings.shadows,

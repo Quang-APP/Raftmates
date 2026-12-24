@@ -112,6 +112,11 @@ impl Scene {
                     .min_frame_interval()
                     .unwrap_or_default()
             })
+            // Local patch (Raftmates)
+            .chain(
+                crate::art::interval()
+                    .filter(|_| self.quads.iter().any(|quad| quad.background.is_art())),
+            )
             .min()
     }
 

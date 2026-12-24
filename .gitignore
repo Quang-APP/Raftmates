@@ -1,9 +1,0 @@
-node_modules
-target
-target-win
-.wrangler
-.cloudflare
-.env*
-setup-key.txt
-*.bundle
-server/site/download/

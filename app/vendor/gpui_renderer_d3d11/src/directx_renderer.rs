@@ -120,6 +120,8 @@ struct DirectXResources {
 struct DirectXRenderPipelines {
     shadow_pipeline: PipelineState<Shadow>,
     quad_pipeline: PipelineState<Quad>,
+    /// Local patch (Raftmates): art, drawn with the vertices and instances of the quads.
+    art_fragment: ID3D11PixelShader,
     opaque_quad_pipeline: OpaqueQuadPipeline,
     path_tile_pipeline: PipelineState<PathTile>,
     path_curves: StructuredBuffer<PathCurve>,
@@ -266,7 +268,8 @@ impl D3D11Renderer {
                 subpixel_enhanced_contrast,
                 is_bgr: is_bgr as u32,
                 depth_scale,
-                _pad: [0; 2],
+                time: gpui::art::time(),
+                _pad: 0,
             }],
         )?;
         unsafe {
@@ -466,7 +469,14 @@ impl D3D11Renderer {
                 PrimitiveBatch::Shadows(range) => self.draw_shadows(range.start, range.len()),
                 PrimitiveBatch::Quads(range) => {
                     quad_cursor += range.len() as u32;
-                    self.draw_quads(range.start, range.len())
+                    // Local patch (Raftmates)
+                    let is_art = |quad: &Quad| quad.background.is_art();
+                    let mut start = range.start;
+                    scene.quads[range].chunk_by(|a, b| is_art(a) == is_art(b)).try_for_each(|part| {
+                        let at = start;
+                        start += part.len();
+                        self.draw_quads(at, part.len(), is_art(&part[0]))
+                    })
                 }
                 PrimitiveBatch::Paths(range) => {
                     let tiles_start = path_tile_cursor;
@@ -774,12 +784,14 @@ impl D3D11Renderer {
         )
     }
 
-    fn draw_quads(&mut self, start: usize, len: usize) -> Result<()> {
+    fn draw_quads(&mut self, start: usize, len: usize, art: bool) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
         let devices = self.devices.as_ref().context("devices missing")?;
-        self.pipelines.quad_pipeline.draw_range(
+        let quads = &self.pipelines.quad_pipeline;
+        quads.draw_range_as(
+            if art { &self.pipelines.art_fragment } else { &quads.fragment },
             &devices.device_context,
             self.globals
                 .batch_params_buffer
@@ -1063,10 +1075,12 @@ impl DirectXRenderPipelines {
             create_blend_state(device)?,
         )?;
         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+        let art_fragment = create_fragment_shader(device, shader_bytes(ShaderModule::Art, ShaderStage::Fragment)?)?;
 
         Ok(Self {
             shadow_pipeline,
             quad_pipeline,
+            art_fragment,
             opaque_quad_pipeline,
             path_tile_pipeline,
             path_curves,
@@ -1142,7 +1156,8 @@ struct GlobalParams {
     subpixel_enhanced_contrast: f32,
     is_bgr: u32,
     depth_scale: f32,
-    _pad: [u32; 2],
+    time: f32,
+    _pad: u32,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -1257,6 +1272,18 @@ impl<T> PipelineState<T> {
         first_instance: u32,
         instance_count: u32,
     ) -> Result<()> {
+        self.draw_range_as(&self.fragment, device_context, batch_params_buffer, first_instance, instance_count)
+    }
+
+    /// Local patch (Raftmates): the same with another fragment shader.
+    fn draw_range_as(
+        &self,
+        fragment: &ID3D11PixelShader,
+        device_context: &ID3D11DeviceContext,
+        batch_params_buffer: &ID3D11Buffer,
+        first_instance: u32,
+        instance_count: u32,
+    ) -> Result<()> {
         self.ensure_range(first_instance, instance_count)?;
         update_batch_start(device_context, batch_params_buffer, first_instance)?;
         set_pipeline_state(
@@ -1264,7 +1291,7 @@ impl<T> PipelineState<T> {
             slice::from_ref(&self.instances.view),
             D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
             &self.vertex,
-            &self.fragment,
+            fragment,
             &self.blend_state,
             &self.depth_stencil_state,
         );
@@ -1773,6 +1800,7 @@ pub(crate) mod shader_resources {
     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
     pub(crate) enum ShaderModule {
         Quad,
+        Art,
         OpaqueQuad,
         Shadow,
         Underline,
@@ -1800,6 +1828,8 @@ pub(crate) mod shader_resources {
         let bytes: &'static [u8] = match (module, stage) {
             (ShaderModule::Quad, ShaderStage::Vertex) => compiled_shader!("quad_vs"),
             (ShaderModule::Quad, ShaderStage::Fragment) => compiled_shader!("quad_ps"),
+            (ShaderModule::Art, ShaderStage::Vertex) => compiled_shader!("quad_vs"),
+            (ShaderModule::Art, ShaderStage::Fragment) => compiled_shader!("art_ps"),
             (ShaderModule::OpaqueQuad, ShaderStage::Vertex) => compiled_shader!("opaque_quad_vs"),
             (ShaderModule::OpaqueQuad, ShaderStage::Fragment) => compiled_shader!("opaque_quad_ps"),
             (ShaderModule::Shadow, ShaderStage::Vertex) => compiled_shader!("shadow_vs"),
