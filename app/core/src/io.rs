@@ -78,6 +78,14 @@ impl Http {
             .user_agent(format!("Raftmates/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)).build();
         Http { agent: ureq::Agent::with_parts(config, way, DefaultResolver::default()), url: url.into(), token }
     }
+    /// Asks another site, without a word about who is asking. For `link::may_ask` only.
+    pub fn outside(&self, url: &str) -> Answer {
+        if !crate::link::may_ask(url) { return Err(ApiError::new(0, "server")); }
+        let mut r = self.agent.get(url).config().timeout_global(Some(Duration::from_secs(12))).build().header("accept", "application/json").call().map_err(|_| ApiError::new(0, "network"))?;
+        if r.status().as_u16() != 200 { return Err(ApiError::new(r.status().as_u16(), "server")); }
+        let text = r.body_mut().with_config().limit(200_000).read_to_string().map_err(|_| ApiError::new(0, "network"))?;
+        serde_json::from_str(&text).map_err(|_| ApiError::new(502, "server"))
+    }
     fn read(&self, r: Result<ureq::http::Response<ureq::Body>, ureq::Error>) -> Answer {
         let mut r = r.map_err(|_| ApiError::new(0, "network"))?;
         let status = r.status().as_u16();

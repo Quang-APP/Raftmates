@@ -16,6 +16,17 @@ const WEB: Record<string, unknown> = {
   [`https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://x.com/khoa/status/5")}`]: [403, J, "{}"],
   "https://x.com/khoa/status/5": page("<title>X</title>"),
   "https://x.com/bentau": page("<title>X</title>"),
+  // X turns servers away now and then, and hands everybody the same empty page.
+  [`https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://x.com/OpenBoats/status/777")}`]: [429, J, "{}"],
+  [`https://publish.twitter.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://twitter.com/OpenBoats/status/777")}`]: [429, J, "{}"],
+  "https://x.com/OpenBoats/status/777": page("<title>X</title>" + og({ "og:site_name": "X (formerly Twitter)", "og:title": "X" })),
+  [`https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://x.com/i/status/778")}`]: [400, J, "{}"],
+  [`https://publish.twitter.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://twitter.com/i/status/778")}`]: [200, J, JSON.stringify({ html: tweet, author_name: "Bến Tàu" })],
+  [`https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://x.com/xoa/status/404")}`]: [404, J, "{}"],
+  "https://www.reddit.com/r/ben/comments/1/ca/": [403, H, "blocked"],
+  [`https://www.reddit.com/oembed?url=${enc("https://www.reddit.com/r/ben/comments/1/ca/")}`]: [429, H, "blocked"],
+  [`https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc("https://x.com/OpenBoats/status/779")}`]: [200, J, JSON.stringify({ html: `<blockquote class="x"><div>Bài dài<br>dòng hai</div></blockquote><script async src="https://platform.x.com/widgets.js"></script>`, author_name: "Open Boats", author_url: "https://x.com/OpenBoats" })],
+  "https://www.threads.net/@ben/post/1": page("<title>Threads</title>"),
   // films and music
   [`https://www.youtube.com/oembed?format=json&url=${enc("https://www.youtube.com/watch?v=abcdefghijk")}`]: [200, J, JSON.stringify({ title: "Câu cá đêm &amp; bão lớn", author_name: "Kênh Bến Tàu", type: "video", provider_name: "YouTube", thumbnail_url: "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg" })],
   [`https://www.youtube.com/oembed?format=json&url=${enc("https://www.youtube.com/watch?v=privatefilm")}`]: [401, J, "Unauthorized"],
@@ -57,6 +68,30 @@ describe("what a link leads to", () => {
       expect(new Date(p.on).getUTCFullYear()).toBe(2026);
     }
     expect(await see("https://x.com/khoa/status/5")).toMatchObject({ title: "", site: "X", closed: true });
+    // The second door, and the way of writing it without a name.
+    expect(await see("https://x.com/i/web/status/778")).toMatchObject({ title: 'Bến Tàu "studio" (@bentau)', more: true });
+    expect(await see("https://x.com/OpenBoats/status/779")).toMatchObject({ title: "Open Boats (@OpenBoats)", description: "Bài dài\ndòng hai" });
+    expect(await see("https://x.com/xoa/status/404")).toMatchObject({ title: "", closed: false });
+    expect((await see("https://x.com/xoa/status/404")).ask).toBeUndefined();
+  });
+  it("lets the app ask where the server was turned away, and nobody write anything else", async () => {
+    const u = "https://x.com/OpenBoats/status/777", p = await see(u);
+    expect(p).toMatchObject({ title: "", site: "X", why: "429", ask: `https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${enc(u)}` });
+    for (const j of [null, "x", {}, { html: "<b>không phải bài</b>" }, { html: 5 }]) expect((await binh.post("preview", { u, j })).body.title).toBe("");
+    expect((await binh.post("preview", { u, j: { html: tweet, author_name: "Bến Tàu" } })).body).toMatchObject({ title: 'Bến Tàu "studio" (@bentau)', more: true, closed: false });
+    expect((await see(u)).ask).toBeUndefined();
+    // Answered once, it stays as it is. A page that needed no help takes none.
+    expect((await binh.post("preview", { u, j: { html: tweet.replace("Tối nay", "Sáng mai"), author_name: "Kẻ khác" } })).body.description).toMatch(/^Tối nay/);
+    expect((await binh.post("preview", { u: "https://github.com/raft/oar", j: { title: "giả" } })).body.title).not.toBe("giả");
+    expect((await binh.post("preview", { u: "https://chua.vn/", j: { title: "giả" } })).body).toEqual({ title: "" });
+    expect((await binh.post("preview", {})).body).toEqual({ title: "" });
+    const r = "https://www.reddit.com/r/ben/comments/1/ca/";
+    expect(await see(r)).toMatchObject({ title: "", ask: `https://www.reddit.com/oembed?url=${enc(r)}` });
+    expect((await binh.post("preview", { u: r, j: { title: "Con cá này to quá", author_name: "ben", provider_name: "reddit" } })).body).toMatchObject({ title: "Con cá này to quá", by: "ben" });
+  });
+  it("does not take the name of a site for the name of a page", async () => {
+    expect((await see("https://x.com/bentau")).title).toBe("");
+    expect((await see("https://www.threads.net/@ben/post/1")).title).toBe("");
   });
   it("knows films and music", async () => {
     for (const u of ["https://youtu.be/abcdefghijk?t=3", "https://www.youtube.com/watch?list=1&v=abcdefghijk", "https://youtube.com/shorts/abcdefghijk", "https://music.youtube.com/watch?v=abcdefghijk"]) expect(await see(u), u).toMatchObject({ title: "Câu cá đêm & bão lớn", by: "Kênh Bến Tàu", site: "YouTube", big: true, image: "https://i.ytimg.com/vi/abcdefghijk/hqdefault.jpg" });

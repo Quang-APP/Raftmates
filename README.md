@@ -113,7 +113,7 @@ Mục **Chat** nằm dưới Tài liệu ở thanh bên (phím `G` rồi `R`). M
 
 Dán link vào chat, bình luận, mô tả issue, tài liệu hay canvas thì app hiện luôn trang đó nói gì.
 
-- **Bài trên X:** hiện đủ chữ, người viết, ngày đăng và ảnh nếu X cho lấy.
+- **Bài trên X:** hiện đủ chữ, người viết, ngày đăng. X hiếm khi cho lấy ảnh, lúc đó thẻ ghi là bài có ảnh hoặc video.
 - **Video, nhạc:** ảnh bìa, tên và kênh của YouTube, TikTok, Vimeo, Spotify, SoundCloud.
 - **Google Drive, Docs, Sheets, Slides, Forms:** đúng icon của từng loại, tên file và ảnh thu nhỏ. File chưa mở cho người có link thì chỉ hiện icon kèm ổ khóa, vì Google không cho ai ngoài xem.
 - **GitHub, Figma, Notion, Discord, Steam, Wikipedia, Facebook, Zalo và hơn 100 dịch vụ khác:** có icon riêng. Trang nào không có trong danh sách thì dùng icon của chính trang đó.
@@ -121,7 +121,7 @@ Dán link vào chat, bình luận, mô tả issue, tài liệu hay canvas thì a
 
 Dán nhiều link cùng lúc thì mỗi link là một thẻ nhỏ. Bấm chuột phải vào thẻ để chép link, lấy lại xem trước, hoặc ẩn thẻ trong tin nhắn của mình. Muốn thẻ gọn hơn hay tắt hẳn: Cài đặt > App trên máy này > Xem trước link.
 
-Máy chủ của nhóm là bên đi hỏi trang web, mỗi link một lần cho cả nhóm, nên trang đó không biết ai trong nhóm đang xem và vẫn nằm trong gói miễn phí.
+Máy chủ của nhóm là bên đi hỏi trang web, mỗi link một lần cho cả nhóm, nên trang đó không biết ai trong nhóm đang xem và vẫn nằm trong gói miễn phí. Trang nào từ chối máy chủ, như X hay Reddit đôi khi làm, thì app của người đang xem hỏi thẳng trang đó bằng cổng công khai của họ, rồi chia lại thẻ cho cả nhóm.
 
 ## Cho AI agent quản lý issue
 

@@ -9,7 +9,7 @@ import { Err, bearer, hmacHex, json, randomToken, readJson, sameSecret, sha } fr
 import { itemsOf, wordsOf } from "./board";
 import { enter, indexChat, pageOf, words as chatWords } from "./chat";
 import { type Ctx, type Event, daily, indexPages, runOps, seed, setSearch } from "./ops";
-import { cap, follow, publicUrl, unfurl, type Preview } from "./unfurl";
+import { bare, brought, cap, follow, publicUrl, unfurl, type Preview } from "./unfurl";
 import { github } from "./github";
 import { discordText, validDiscord } from "./discord";
 import { type Agent, Pace, mcp } from "./mcp";
@@ -182,6 +182,14 @@ export class Hub extends DurableObject<Env> {
         const u = url.searchParams.get("u") ?? "";
         const v = await this.preview(u, url.host, user.id, url.searchParams.has("fresh"));
         return json(v ?? { title: "" }, 200, { "cache-control": "private, no-store" });
+      }
+      // The app asked where the site had turned this server away. Only a card that is still open for it takes the answer.
+      case "POST preview": {
+        const b = await readJson(req, 256 * 1024), u = typeof b?.u === "string" ? b.u : "", old = this.card(u);
+        if (!old?.ask || old.title) return json(old ?? { title: "" });
+        const p = brought(u, b.j);
+        if (p) db.run(`INSERT OR REPLACE INTO card VALUES (?,?,?)`, u, JSON.stringify(p), Date.now());
+        return json(this.card(u));
       }
       case "GET preview/image": {
         const v = this.card(url.searchParams.get("u") ?? ""), from = url.searchParams.has("icon") ? v?.icon : v?.image;
@@ -671,7 +679,7 @@ export class Hub extends DurableObject<Env> {
     if (u.length > 2000 || !publicUrl(u)) return null;
     const old = this.card(u), now = Date.now();
     // What was closed may have been opened meanwhile, and what says nothing may say something tomorrow.
-    if (old && now - old.at < (fresh ? 30_000 : old.closed ? HOUR : old.title ? 30 * DAY : DAY)) return old;
+    if (old && now - old.at < (fresh ? 30_000 : old.ask ? HOUR / 6 : old.closed ? HOUR : old.title && !bare(old, publicUrl(u)!) ? 30 * DAY : HOUR)) return old;
     if (!fresh && (this.silent.get(u) ?? 0) > now) return old;
     // Everybody in the room asks at the same moment; the page is fetched once.
     let job = this.asking.get(u);

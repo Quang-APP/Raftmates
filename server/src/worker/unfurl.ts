@@ -5,7 +5,7 @@ import { safeUrl } from "../shared/doc";
  * What a card shows. `closed`: there is something, but only for people who were let in. `by`: who made it, when the title doesn't say.
  * `on`: when it was posted. `big`: the picture is the point (a film, a wide picture), not a small mark beside the words.
  */
-export interface Preview { title: string; description: string; site: string; image: string | null; icon: string | null; by: string; on: number | null; big: boolean; closed: boolean }
+export interface Preview { title: string; description: string; site: string; image: string | null; icon: string | null; by: string; on: number | null; big: boolean; closed: boolean; /** A post has pictures that are not shown here. */ more?: boolean; /** Where the site turned this server away: the app may ask there itself and bring the answer. */ ask?: string; why?: string }
 
 /** True only for ordinary public web addresses: no private networks, no raw IPs, no odd ports, no credentials. */
 export function publicUrl(u: string): URL | null {
@@ -128,6 +128,18 @@ const OEMBED: [RegExp, string][] = [
 const blank = (site: string): Preview => ({ title: "", description: "", site, image: null, icon: null, by: "", on: null, big: false, closed: false });
 
 /** The words of a post on X, out of the piece of page that X hands out for other sites. */
+const xAsk = (clean: string, at = "publish.x.com") => `https://${at}/oembed?omit_script=1&dnt=true&lang=en&url=${encodeURIComponent(clean)}`;
+const xPost = (u: URL) => /^\/(?:i\/web\/|i\/)?(?:(\w{1,20})\/)?status(?:es)?\/(\d+)/.exec(u.pathname);
+/** A card out of what X says about a post. */
+function told(j: any, u: URL): Preview | null {
+  if (typeof j?.html !== "string" || !/<blockquote/i.test(j.html)) return null;
+  const m = xPost(u), by = /^https?:\/\/(?:www\.)?(?:x|twitter)\.com\/(\w{1,20})\/?$/.exec(typeof j.author_url === "string" ? j.author_url : "")?.[1] ?? "";
+  // Written in some other way than usual: all its words, then.
+  const w = readPost(j.html) ?? { text: lines(j.html.replace(/<br\s*\/?>|<\/p>/gi, "\n").replace(/<script[\s\S]*?<\/script>|<[^>]+>/gi, ""), 900), name: "", handle: by, on: null, media: false };
+  if (!w.text && !w.media && !w.name) return null;
+  const name = w.name || tidy(j.author_name, 80) || "@" + (w.handle || m?.[1] || "x");
+  return { ...blank("X"), title: w.handle && !name.startsWith("@") ? `${name} (@${w.handle})` : name, description: w.text, on: w.on, more: w.media };
+}
 export function readPost(html: string): { text: string; name: string; handle: string; on: number | null; media: boolean } | null {
   const p = /<p[^>]*>([\s\S]*?)<\/p>/i.exec(html), tail = /<\/p>\s*(?:&mdash;|—)\s*([\s\S]*?)\(@(\w{1,20})\)\s*(?:<a[^>]*>([^<]*)<\/a>)?/i.exec(html);
   if (!p && !tail) return null;
@@ -136,20 +148,19 @@ export function readPost(html: string): { text: string; name: string; handle: st
   return { text: lines(raw.replace(/\s*\bpic\.(twitter|x)\.com\/\w+/g, "").replace(/\s*https:\/\/t\.co\/\w+\s*$/g, ""), 900), name: tidy((tail?.[1] ?? "").replace(/<[^>]+>/g, ""), 80), handle: tail?.[2] ?? "", on: when(tail?.[3]), media };
 }
 async function post(u: URL, f: Fetcher_, self: string): Promise<Preview | null> {
-  const m = /^\/(\w{1,20})(?:\/status(?:es)?\/(\d+))?/.exec(u.pathname);
+  const m = xPost(u);
   if (!m) return null;
-  if (!m[2]) return null;
-  const clean = `https://x.com/${m[1]}/status/${m[2]}`;
+  const clean = `https://x.com/${m[1] ?? "i"}/status/${m[2]}`, ask = xAsk(clean);
   // X gives other sites the words, but the picture only where it feels like it.
   const [r, page] = await Promise.all([
-    json(`https://publish.x.com/oembed?omit_script=1&dnt=true&lang=en&url=${encodeURIComponent(clean)}`, f, self),
+    json(ask, f, self).then(async (r) => (r?.j?.html || r?.status === 404 ? r : (await json(xAsk(clean.replace("x.com", "twitter.com"), "publish.twitter.com"), f, self).then((o) => (o?.j?.html ? o : null))) ?? r)),
     open(clean, "text/html", f, self).then(async (x) => (x?.r.ok && x.r.body && /html/.test(x.r.headers.get("content-type") ?? "") ? read(x.r) : (await x?.r.body?.cancel(), null))).catch(() => null),
   ]);
-  const w = typeof r?.j?.html === "string" ? readPost(r.j.html) : null, base = blank("X");
+  const p = told(r?.j, u), base = blank("X");
   const image = picture(page?.m["og:image"] ?? page?.m["twitter:image"], u), shown = image && /\/(media|ext_tw_video_thumb|amplify_video_thumb|tweet_video_thumb|card_img)\//.test(image) ? image : null;
-  if (!w) return r?.status === 403 || r?.status === 404 ? { ...base, closed: r.status === 403 } : null;
-  const name = w.name || tidy(r!.j.author_name, 80) || "@" + (w.handle || m[1]);
-  return { ...base, title: w.handle && !name.startsWith("@") ? `${name} (@${w.handle})` : name, description: w.text, on: w.on, image: shown, big: !!shown };
+  // Its page is the same empty shell for every post, so there is nothing to learn from it when X says no.
+  if (!p) return r?.status === 404 ? base : { ...base, closed: r?.status === 403, ask, why: String(r?.status || "no answer") };
+  return { ...p, image: shown, big: !!shown, more: p.more && !shown };
 }
 async function invite(u: URL, f: Fetcher_, self: string): Promise<Preview | null> {
   const code = /^(?:discord\.gg|discord\.com\/invite|discordapp\.com\/invite)\/([\w-]{2,40})/.exec(host(u) + u.pathname)?.[1];
@@ -192,16 +203,35 @@ async function look(url: string, f: Fetcher_, self: string): Promise<Preview | n
   if (/wikipedia\.org$/.test(h)) { const p = await article(u, f, self); if (p) return p; }
 
   const yt = youtubeId(url), own = OEMBED.find(([re]) => re.test(h))?.[1];
-  let shut = false;
+  let shut = false, ask: { ask?: string; why?: string } = {};
   if (own && u.pathname.length > 1) {
     const r = await json(own + encodeURIComponent(yt ? "https://www.youtube.com/watch?v=" + yt : url), f, self), p = r?.j && embedded(r.j, u);
     if (p?.title) return { ...p, site: p.site || site, image: yt ? `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` : p.image };
     shut = r?.status === 401 || r?.status === 403;
+    if (!r || r.status === 403 || r.status === 429 || r.status >= 500) ask = { ask: own + encodeURIComponent(yt ? "https://www.youtube.com/watch?v=" + yt : url), why: String(r?.status || "no answer") };
     // YouTube's page has nothing more to say about a film that its own door denies.
-    if (yt) return r ? { ...blank("YouTube"), image: r.status === 404 || r.status === 400 ? null : `https://i.ytimg.com/vi/${yt}/hqdefault.jpg`, closed: shut, big: !shut && r.status !== 404 && r.status !== 400 } : null;
+    if (yt) return r ? { ...blank("YouTube"), image: r.status === 404 || r.status === 400 ? null : `https://i.ytimg.com/vi/${yt}/hqdefault.jpg`, closed: shut, big: !shut && r.status !== 404 && r.status !== 400, ...ask } : { ...blank("YouTube"), ...ask };
   }
 
-  const x = await open(url, "text/html,application/xhtml+xml", f, self);
+  const p = await page(u, url, h, site, shut, f, self);
+  if (p?.title) return p;
+  return ask.ask ? { ...(p ?? blank(site)), ...ask } : p;
+}
+/** What the app was told where this server was turned away. */
+export function brought(url: string, j: any): Preview | null {
+  const u = publicUrl(url);
+  if (!u) return null;
+  if (/^(x|twitter|fxtwitter|vxtwitter)\.com$/.test(host(u))) return told(j, u);
+  const p = OEMBED.some(([re]) => re.test(host(u))) ? embedded(j, u) : null, yt = youtubeId(url);
+  return p?.title ? { ...p, site: p.site || u.hostname.replace(/^www\./, ""), image: yt ? `https://i.ytimg.com/vi/${yt}/hqdefault.jpg` : p.image } : null;
+}
+/** A title that is only the name of the site says nothing about the page. */
+export function bare(p: { title: string; site: string }, u: URL) {
+  const t = p.title.toLowerCase().trim(), l = u.hostname.toLowerCase().replace(/^(www|m|mobile)\./, "").split(".");
+  return u.pathname.length > 1 && (t === p.site.toLowerCase() || t === l.join(".") || t === l[l.length - 2]);
+}
+async function page(u: URL, url: string, h: string, site: string, shut: boolean, f: Fetcher_, self: string): Promise<Preview | null> {
+  const x = await open(url, "text/html,application/xhtml+xml", f, self).catch(() => null);
   if (!x) return shut ? { ...blank(site), closed: true } : null;
   const { r, at } = x, stopped = [401, 403, 407, 999].includes(r.status);
   if (stopped) { await r.body?.cancel(); return { ...blank(site), closed: r.status !== 403 }; }
@@ -234,6 +264,7 @@ async function look(url: string, f: Fetcher_, self: string): Promise<Preview | n
   if (/^steampowered\.com$|(^|\.)steampowered\.com$/.test(h)) p.title = p.title.replace(/^(?:Save \d+% on |Tiết kiệm \d+% trên )/, "").replace(/ (?:on|trên) Steam$/, "");
   if (h === "github.com") p = hub(p, u);
   if (p.title.toLowerCase() === p.description.toLowerCase()) p.description = "";
+  if (bare(p, u) && !p.description) p.title = "";
   // A place on the map says its name only in the address.
   const place = /\/maps\/place\/([^/@]+)/.exec(at.pathname)?.[1];
   if (place && /(^|\.)google\./.test(at.hostname)) { let n = place.replace(/\+/g, " "); try { n = decodeURIComponent(n); } catch { /* as it is */ } p = { ...p, title: tidy(n, 200), site: "Google Maps" }; }

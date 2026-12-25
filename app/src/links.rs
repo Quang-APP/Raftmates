@@ -40,7 +40,13 @@ pub fn pump(be: &mut Be, cx: &mut Context<Be>) {
 fn fetch(be: &mut Be, u: String, fresh: bool, cx: &mut Context<Be>) {
     GOING.with(|g| g.borrow_mut().push(u.clone()));
     let path = format!("preview?u={}{}", io::encode(&u), if fresh { "&fresh=1" } else { "" });
-    let rx = be.e.call(move |h| h.get(&path));
+    let u2 = u.clone();
+    let rx = be.e.call(move |h| {
+        let v = h.get(&path)?;
+        // The site turned the server away. It rarely does that to a computer at home, so this one asks, and everybody gets the card.
+        if let Some(a) = v["ask"].as_str().filter(|_| v["title"] == "") && let Ok(j) = h.outside(a) && let Ok(w) = h.post("preview", &serde_json::json!({"u": u2, "j": j})) && w["title"].as_str().is_some_and(|t| !t.is_empty()) { return Ok(w); }
+        Ok(v)
+    });
     let group = be.e.url().to_string();
     cx.spawn(async move |be, cx| {
         let r = rx.recv().await;
@@ -147,7 +153,7 @@ impl Be {
     /// What the card says: its title, the line about the site, and whether it is closed to us.
     fn words(&self, url: &str, k: Option<&Card>) -> (String, String, bool) {
         let b = link::brand(url);
-        let shut = k.is_some_and(|k| k.closed && k.title.is_empty());
+        let shut = k.is_some_and(|k| k.closed && k.title.is_empty() && k.why.is_empty());
         let title = k.map(|k| k.title.clone()).filter(|t| !t.is_empty()).or_else(|| link::guess(url)).unwrap_or_else(|| match b { Some(b) if b.kind != Kind::Page => b.kind.word().to_string(), _ => link::short(url) });
         let site = b.map(|b| b.name.to_string()).or_else(|| k.map(|k| k.site.clone()).filter(|s| !s.is_empty())).unwrap_or_else(|| link::site(url));
         (title, site, shut)
@@ -155,7 +161,7 @@ impl Be {
     fn frame_of(&self, url: &str, name: String, of: &str, cx: &mut Context<Self>) -> Stateful<Div> {
         let c = th();
         let (u, u2, of) = (url.to_string(), url.to_string(), of.to_string());
-        row().id(SharedString::from(name)).group("lk").relative().items_start().max_w_full().rounded(px(12.)).border_1().border_color(c.line).bg(c.card).overflow_hidden().cursor_pointer().hover(move |s| s.border_color(c.line2)).tooltip(tip(text::truncate(url, 160), ""))
+        row().id(SharedString::from(name)).group("lk").relative().items_start().max_w_full().rounded(px(12.)).border_1().border_color(c.line).bg(c.card).overflow_hidden().cursor_pointer().hover(move |s| s.border_color(c.line2)).tooltip(tip(match self.cards.get(url).filter(|k| !k.why.is_empty()) { Some(k) => format!("{} ({})", text::truncate(url, 150), k.why), None => text::truncate(url, 160) }, ""))
             .on_click(cx.listener(move |_, _, _, cx| { cx.stop_propagation(); cx.open_url(&u); }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |be, e: &MouseDownEvent, w, cx| { cx.stop_propagation(); card_menu(be, Spot::At(e.position), u2.clone(), of.clone(), w, cx); }))
     }
@@ -217,9 +223,11 @@ impl Be {
         let say = col().flex_1().min_w_0().gap(px(4.)).child(head)
             .child(if waits { col().py(px(5.)).gap(px(8.)).child(grey(250.)).when(!film, |d| d.child(grey(330.))) } else { two(title, 14.5) })
             .when(shut, |d| d.child(lock()))
+            .when(k.title.is_empty() && !k.why.is_empty(), |d| d.child(row().gap(px(5.)).text_size(px(12.5)).text_color(c.ink3).child(ic(Icon::EYE_SLASH, 13.)).child(t(format!("{site} does not show this one here. Open it to read."), format!("{site} chưa cho xem trước, mở ra để đọc.")))))
             .when(!k.by.is_empty(), |d| d.child(line(k.by.clone()).text_size(px(12.5)).text_color(c.ink3)))
             // A post is its words, so they are all there.
             .when(!k.description.is_empty() && !film, |d| d.child(div().text_size(px(if post { 13.5 } else { 13. })).text_color(if post { c.ink } else { c.ink2 }).line_clamp(if post { 14 } else { 3 }).text_ellipsis().children(if post { k.description.split('\n').map(|l| div().min_h(px(8.)).child(l.to_string())).collect::<Vec<_>>() } else { vec![div().child(k.description.replace('\n', " "))] })));
+        let say = say.when(k.more && !big && !has, |d| d.child(row().pt(px(2.)).gap(px(5.)).text_size(px(12.5)).text_color(c.ink3).child(ic(Icon::IMAGE, 14.)).child(t("Has a picture or a video", "Có ảnh hoặc video"))));
         let body = row().items_start().w_full().px(px(14.)).py(px(11.)).gap(px(13.)).child(say).when(has && !big, |d| d.child(div().flex_none().size(px(74.)).rounded(px(9.)).bg(c.bg3).children(pic.clone().map(|p| img(p).size_full().rounded(px(9.)).object_fit(ObjectFit::Cover)))));
         shell.child(col().w_full().when(big && !post, |d| d.child(photo(if film { 16. / 9. } else { 1.91 }, film, 0.))).child(body).when(big && post, |d| d.child(div().px(px(11.)).pb(px(11.)).child(photo(16. / 9., false, 8.))))).child(hand).into_any_element()
     }

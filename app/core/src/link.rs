@@ -119,6 +119,10 @@ pub fn guess(url: &str) -> Option<String> {
 #[serde(default, rename_all = "camelCase")]
 pub struct Card {
     pub title: String, pub description: String, pub site: String, pub by: String, pub on: Option<i64>, pub image: bool, pub icon: bool, pub big: bool, pub closed: bool,
+    /// A post has pictures or a film that the card cannot show.
+    pub more: bool,
+    /// What the site answered when it did not want to tell, such as "429".
+    pub why: String,
     /// When it was fetched and when it was last looked at.
     pub at: i64, pub used: i64,
 }
@@ -126,17 +130,24 @@ impl Card {
     pub fn read(v: &Value) -> Card {
         let s = |k: &str| v[k].as_str().unwrap_or("").to_string();
         let b = |k: &str| v[k].is_string() || v[k] == Value::Bool(true);
-        Card { title: s("title"), description: s("description"), site: s("site"), by: s("by"), on: v["on"].as_i64(), image: b("image"), icon: b("icon"), big: b("big"), closed: b("closed"), at: date::now(), used: date::now() }
+        Card { title: s("title"), description: s("description"), site: s("site"), by: s("by"), on: v["on"].as_i64(), image: b("image"), icon: b("icon"), big: b("big"), closed: b("closed"), more: b("more"), why: s("why"), at: date::now(), used: date::now() }
     }
-    fn old(&self) -> bool { let age = date::now() - self.at; age > if self.title.is_empty() { 3_600_000 } else { 14 * 86_400_000 } || age < 0 }
+    fn old(&self) -> bool { let age = date::now() - self.at; age > if !self.why.is_empty() { 600_000 } else if self.title.is_empty() { 3_600_000 } else { 14 * 86_400_000 } || age < 0 }
 }
+
+/// Doors that sites keep open for everybody who wants to show their pages. Where one turns the server away, because many
+/// share its address, the app asks there itself. Nothing but these is ever asked, whatever the server says.
+pub fn may_ask(url: &str) -> bool { ["https://publish.x.com/oembed?", "https://www.youtube.com/oembed?", "https://vimeo.com/api/oembed.json?", "https://www.dailymotion.com/services/oembed?", "https://soundcloud.com/oembed?", "https://open.spotify.com/oembed?", "https://www.tiktok.com/oembed?", "https://www.reddit.com/oembed?", "https://www.flickr.com/services/oembed/?", "https://speakerdeck.com/oembed.json?", "https://www.ted.com/services/v1/oembed.json?"].iter().any(|d| url.starts_with(d)) && url.len() < 4000 && !url.contains(char::is_whitespace) }
 
 /// The cards that are known, kept on disk so a room looks the same at once when it is opened again.
 #[derive(Default)]
 pub struct Cards { map: HashMap<String, Card>, file: PathBuf, tried: HashMap<String, i64>, dirty: bool }
 const KEEP: usize = 900;
 impl Cards {
-    pub fn load(dir: &Path) -> Cards { let file = dir.join("links.json"); Cards { map: disk::load(&file).unwrap_or_default(), file, ..Cards::default() } }
+    pub fn load(dir: &Path) -> Cards { let file = dir.join("links.json"); let mut map: HashMap<String, Card> = disk::load(&file).unwrap_or_default();
+        // Version 1.6.0 kept cards that said no more than "X".
+        map.retain(|u, c| !c.description.is_empty() || c.title.is_empty() || brand(u).is_none_or(|b| !b.name.eq_ignore_ascii_case(&c.title)));
+        Cards { map, file, ..Cards::default() } }
     pub fn get(&self, url: &str) -> Option<&Card> { self.map.get(url) }
     /// Whether somebody should ask the server now. Says so once, and again a while later when there was no answer.
     pub fn wants(&mut self, url: &str) -> bool {
@@ -162,6 +173,8 @@ impl Cards {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Id;
+    use serde_json::json;
     #[test]
     fn knows_where_it_leads() {
         for (u, want) in [
@@ -206,5 +219,23 @@ mod tests {
         for n in 0..KEEP + 50 { c.put(&format!("https://a.vn/{n}"), Card { at: n as i64, ..Card::default() }); }
         c.to_save(); assert!(c.map.len() <= KEEP && c.get(&format!("https://a.vn/{}", KEEP + 49)).is_some() && c.get("https://a.vn/0").is_none());
         let _ = std::fs::remove_dir_all(d);
+    }
+    #[test]
+    fn only_known_doors_are_asked() {
+        for u in ["https://publish.x.com/oembed?url=https%3A%2F%2Fx.com%2Fa%2Fstatus%2F1", "https://www.reddit.com/oembed?url=x"] { assert!(may_ask(u), "{u}"); }
+        for u in ["http://publish.x.com/oembed?url=x", "https://publish.x.com.evil.vn/oembed?url=x", "https://publish.x.com/other", "https://127.0.0.1/", "https://publish.x.com/oembed?a b", ""] { assert!(!may_ask(u), "{u}"); }
+    }
+    #[test]
+    fn a_card_that_only_says_x_is_not_kept() {
+        let dir = std::env::temp_dir().join(format!("raftmates-links-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = Cards::load(&dir);
+        for (u, v) in [("https://x.com/a/status/1", json!({"title": "X"})), ("https://x.com/a/status/2", json!({"title": "Mai (@mai)"})), ("https://x.com/a/status/3", json!({"title": "", "why": "429"}))] { c.put(u, Card::read(&v)); }
+        let (f, d) = c.to_save().unwrap();
+        std::fs::write(&f, &d).unwrap();
+        let c = Cards::load(&dir);
+        assert!(c.get("https://x.com/a/status/1").is_none() && c.get("https://x.com/a/status/2").is_some());
+        assert_eq!(c.get("https://x.com/a/status/3").unwrap().why, "429");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
