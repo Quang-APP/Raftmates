@@ -44,7 +44,7 @@ fn two_talk_and_one_shows_the_screen() {
     let _ = c.wait();
     // Bob shows the screen; nothing travels before Ann looks.
     let id = raftmates_call::screen::sources()[0].id.clone();
-    get("bob").share(Some(Share { source: id, fps: 30, height: 1080, smooth: false, sound: true }));
+    get("bob").share(Some(Share { source: id, fps: 30, height: 1080, smooth: false, sound: true, program: None }));
     until("bob's own picture", 5, || get("bob").picture("bob", Kind::Screen).is_some());
     assert!(get("ann").picture("bob", Kind::Screen).is_none());
     get("ann").watch("bob", true, false, 0);

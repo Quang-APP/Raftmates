@@ -1276,3 +1276,35 @@ fn what_a_call_left_is_shown() {
     assert!(see(&be, cx, |be| be.s().messages[&a].call.as_ref().is_some_and(|c| c.who.len() == 2 && !c.missed) && be.s().messages[&b].call.as_ref().is_some_and(|c| c.missed)));
     let _ = cx;
 }
+
+#[test]
+fn an_app_is_chosen_to_share() {
+    use raftmates_call::screen::{Badge, Source, What};
+    let (be, mut cx) = open(44);
+    be.update_in(cx, |be, _, _| { be.e.net = raftmates_core::engine::Net::Online; });
+    let r = room(&be, cx, "Xàm xí");
+    be.update_in(cx, |be, w, cx| calls::join(be, r, w, cx)); cx = rest(cx);
+    let one = |id: &str, what, app: &str, name: &str| Source { id: id.into(), what, name: name.into(), app: app.into(), pid: (what == What::Window).then_some(4242), badge: (app == "Krita").then(|| Badge { size: 2, data: vec![200; 16] }), w: 1200, h: 800 };
+    let l = vec![one("m:0", What::Screen, "", "DP-1"), one("w:1", What::Window, "Krita", "bè.kra"), one("w:2", What::Window, "", "Tên cửa sổ rất dài để xem nó có bị cắt gọn trong một dòng hay không"), one("m:1", What::Screen, "", "DP-2")];
+    let show = |be: &mut Be, l: Vec<Source>, w: &mut gpui::Window, cx: &mut gpui::Context<Be>| { be.show(crate::dialogs::Dialog::Share(calls::Sharing::of(l)), cx); w.focus(&be.focus.clone(), cx); };
+    let at = |be: &Entity<Be>, cx: &mut VisualTestContext| see(be, cx, |be| match &be.dialog { Some(crate::dialogs::Dialog::Share(s)) => s.at.clone(), _ => None });
+    be.update_in(cx, |be, w, cx| show(be, l.clone(), w, cx)); cx = rest(cx);
+    // Programs come first, and the keys walk through all of them.
+    assert_eq!(at(&be, cx).as_deref(), Some("w:1"));
+    for (k, want) in [("right", "w:2"), ("down", "m:0"), ("right", "m:1"), ("right", "m:1"), ("left", "m:0"), ("up", "w:2")] { cx = keys(cx, k); assert_eq!(at(&be, cx).as_deref(), Some(want)); }
+    // Every size and both languages of the way there; also with nothing open, before anything is known, and where the system asks.
+    for l in [l.clone(), l[..1].to_vec(), vec![], vec![one("ask:w", What::Window, "", ""), one("ask:m", What::Screen, "", "")]] {
+        for (w, h) in [(1280., 820.), (760., 480.)] { cx.simulate_resize(size(px(w), px(h))); be.update_in(cx, |be, w, cx| show(be, l.clone(), w, cx)); cx = rest(cx); }
+    }
+    cx = keys(cx, "escape");
+    assert!(see(&be, cx, |be| be.dialog.is_none() && be.calls.now.is_some()));
+    // The one that was chosen goes out, with its own sound only.
+    let s = see(&be, cx, |be| calls::share_of(&be.prefs.voice, &l[1]));
+    assert_eq!((s.source.as_str(), s.program.map(|p| (p.pid, p.name))), ("w:1", Some((4242, "Krita".to_string()))));
+    assert!(see(&be, cx, |be| calls::share_of(&be.prefs.voice, &l[0]).program.is_none()));
+    be.update_in(cx, |be, w, cx| show(be, l.clone(), w, cx)); cx = rest(cx);
+    cx = keys(cx, "enter");
+    assert!(see(&be, cx, |be| be.dialog.is_none()));
+    be.update_in(cx, |be, _, cx| calls::leave(be, true, cx));
+    let _ = cx;
+}

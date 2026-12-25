@@ -1,6 +1,6 @@
 //! PulseAudio, and PipeWire which speaks the same language. A connection of its own for every stream, read on a thread of its own.
 
-use super::{Device, Gone, Hear, Play, Running, Steps};
+use super::{Device, Gone, Hear, Play, Program, Running, Steps};
 use pulseaudio::protocol::{self as p, Command};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
@@ -57,7 +57,6 @@ pub fn record(id: &str, input: Option<u32>, ch: usize, mut f: Hear, gone: Gone) 
     let step = 480 * ch * 4;
     let mut props = p::Props::new();
     props.set(p::Prop::MediaName, c"Call".to_owned());
-    if input.is_none() { props.set(p::Prop::MediaRole, c"phone".to_owned()); }
     let r: p::CreateRecordStreamReply = ask(&mut s, v, Command::CreateRecordStream(p::RecordStreamParams {
         sample_spec, channel_map, source_index: None, source_name: (id.is_empty() && input.is_none()).then(|| p::DEFAULT_SOURCE.to_owned()).or_else(|| CString::new(id).ok().filter(|i| !i.is_empty())),
         buffer_attr: p::stream::BufferAttr { max_length: u32::MAX, fragment_size: step as u32, ..Default::default() }, flags: p::stream::StreamFlags { adjust_latency: true, ..Default::default() },
@@ -89,7 +88,7 @@ pub fn play(id: &str, mut f: Play, gone: Gone) -> Result<Running, String> {
     let step = 480 * 2 * 4u32;
     let mut props = p::Props::new();
     props.set(p::Prop::MediaName, c"Call".to_owned());
-    props.set(p::Prop::MediaRole, c"phone".to_owned());
+    // No role is given. With "phone", many systems silence the music of others or turn it down.
     let r: p::CreatePlaybackStreamReply = ask(&mut s, v, Command::CreatePlaybackStream(p::PlaybackStreamParams {
         sample_spec, channel_map, sink_name: Some(if id.is_empty() { p::DEFAULT_SINK.to_owned() } else { CString::new(id).map_err(say)? }),
         buffer_attr: p::stream::BufferAttr { max_length: step * 8, target_length: step * 3, pre_buffering: step, minimum_request_length: step, ..Default::default() }, flags: p::stream::StreamFlags { adjust_latency: true, ..Default::default() },
@@ -122,23 +121,51 @@ pub fn play(id: &str, mut f: Play, gone: Gone) -> Result<Running, String> {
     Ok(Running(Box::new(stop)))
 }
 
+/// Whether a process is this one, or was started by it, however far down.
+fn comes_from(mut n: u32, from: u32) -> bool {
+    for _ in 0..32 {
+        if n == from { return true; }
+        // The name in the middle may hold spaces and brackets, so it is read from behind it.
+        let Some(up) = std::fs::read_to_string(format!("/proc/{n}/stat")).ok().and_then(|s| s.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()) else { return false };
+        if up <= 1 { return false; }
+        n = up;
+    }
+    false
+}
+fn same(a: &str, b: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let (a, b) = (bare(a), bare(b));
+    a.len() > 2 && b.len() > 2 && (a == b || a.starts_with(&b) || b.starts_with(&a))
+}
+
 /// The sound server lets every program be heard alone. So all are gathered but this one, and the talk doesn't go round in circles.
-pub fn overhear(mut f: Hear) -> Result<Running, String> {
+pub fn overhear(only: Option<Program>, mut f: Hear) -> Result<Running, String> {
     struct End(Arc<AtomicBool>);
     impl Drop for End { fn drop(&mut self) { self.0.store(true, Relaxed); } }
     let (mut s, v, _) = open()?;
     let stop = Arc::new(AtomicBool::new(false));
     let end = End(stop.clone());
     std::thread::Builder::new().name("call-tv".into()).spawn(move || {
-        let pid = std::process::id().to_string();
+        let pid = std::process::id();
         let mut on: HashMap<u32, (Running, Arc<Mutex<VecDeque<f32>>>)> = HashMap::new();
         let begun = std::time::Instant::now();
         let mut n = 0u64;
         while !stop.load(Relaxed) {
             if n % 100 == 0 {
-                let mine: Vec<u32> = ask::<p::ClientInfoList>(&mut s, v, Command::GetClientInfoList).map(|l| l.into_iter().filter(|c| c.props.get(p::Prop::ApplicationProcessId).is_some_and(|x| String::from_utf8_lossy(x).trim_end_matches('\0') == pid) || c.name.to_bytes() == b"Raftmates").map(|c| c.index).collect()).unwrap_or_default();
+                let l = ask::<p::ClientInfoList>(&mut s, v, Command::GetClientInfoList).unwrap_or_default();
+                let word = |c: &p::ClientInfo, k| c.props.get(k).map(|x| String::from_utf8_lossy(x).trim_end_matches('\0').to_string());
+                let number = |c: &p::ClientInfo| word(c, p::Prop::ApplicationProcessId).and_then(|x| x.parse::<u32>().ok());
+                let own = |c: &p::ClientInfo| number(c) == Some(pid) || c.name.to_bytes() == b"Raftmates";
+                let ok: Vec<u32> = match &only {
+                    None => l.iter().filter(|c| !own(c)).map(|c| c.index).collect(),
+                    Some(o) => {
+                        // A browser plays through a process that it started. In a sandbox the numbers differ, and only the name is left.
+                        let tree: Vec<u32> = l.iter().filter(|c| !own(c) && number(c).is_some_and(|n| comes_from(n, o.pid))).map(|c| c.index).collect();
+                        if tree.is_empty() { l.iter().filter(|c| !own(c) && [p::Prop::ApplicationName, p::Prop::ApplicationProcessBinary].into_iter().any(|k| word(c, k).is_some_and(|w| same(&w, &o.name)))).map(|c| c.index).collect() } else { tree }
+                    }
+                };
                 let Ok(l) = ask::<p::SinkInputInfoList>(&mut s, v, Command::GetSinkInputInfoList) else { return };
-                let now: Vec<(u32, u32)> = l.into_iter().filter(|i| i.client_index.is_none_or(|c| !mine.contains(&c))).map(|i| (i.index, i.sink_index)).collect();
+                let now: Vec<(u32, u32)> = l.into_iter().filter(|i| i.client_index.map_or(only.is_none(), |c| ok.contains(&c))).map(|i| (i.index, i.sink_index)).collect();
                 on.retain(|i, _| now.iter().any(|x| x.0 == *i));
                 for (i, sink) in now {
                     if on.contains_key(&i) { continue; }

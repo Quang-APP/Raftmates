@@ -1,13 +1,29 @@
 //! Screens on Wayland: the system asks what may be seen, and PipeWire brings the pictures. Its library is loaded only when somebody shares.
 
-use super::{Over, See, Still};
+use super::{Over, See, Source, Still, What};
 use crate::device::Running;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::os::fd::{IntoRawFd, OwnedFd};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc};
 use std::time::{Duration, Instant};
 
-pub fn watch(fps: u32, see: See, over: Over) -> Result<Running, String> {
+/// Nobody may look at the windows of others here. But the question can be put for only one kind, and not every desktop offers both.
+pub fn sources() -> Vec<Source> {
+    use ashpd::desktop::screencast::{Screencast, SourceType};
+    static KINDS: std::sync::OnceLock<(bool, bool)> = std::sync::OnceLock::new();
+    let (window, screen) = *KINDS.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let _ = std::thread::Builder::new().name("call-portal".into()).spawn(move || { let _ = tx.send(async_io::block_on(async { Screencast::new().await?.available_source_types().await })); });
+        match rx.recv_timeout(Duration::from_millis(1500)) { Ok(Ok(k)) if !k.is_empty() => (k.contains(SourceType::Window), k.contains(SourceType::Monitor)), _ => (true, true) }
+    });
+    let one = |id: &str, what| Source { id: id.into(), what, name: String::new(), app: String::new(), pid: None, badge: None, w: 0, h: 0 };
+    let mut v = vec![];
+    if window { v.push(one("ask:w", What::Window)); }
+    if screen { v.push(one("ask:m", What::Screen)); }
+    v
+}
+pub fn watch(id: &str, fps: u32, see: See, over: Over) -> Result<Running, String> {
+    let window = id == "ask:w";
     let (tx, rx) = mpsc::channel::<Result<(), String>>();
     let stop = Arc::new(AtomicBool::new(false));
     let end = End(stop.clone());
@@ -18,7 +34,7 @@ pub fn watch(fps: u32, see: See, over: Over) -> Result<Running, String> {
             let ask = async {
                 let p = Screencast::new().await?;
                 let s = p.create_session(Default::default()).await?;
-                p.select_sources(&s, SelectSourcesOptions::default().set_cursor_mode(CursorMode::Embedded).set_sources(SourceType::Monitor | SourceType::Window).set_multiple(false).set_persist_mode(PersistMode::DoNot)).await?.response()?;
+                p.select_sources(&s, SelectSourcesOptions::default().set_cursor_mode(CursorMode::Embedded).set_sources(ashpd::enumflags2::BitFlags::from(if window { SourceType::Window } else { SourceType::Monitor })).set_multiple(false).set_persist_mode(PersistMode::DoNot)).await?.response()?;
                 let r = p.start(&s, None, Default::default()).await?.response()?;
                 let n = r.streams().first().map(|s| s.pipe_wire_node_id());
                 let fd = p.open_pipe_wire_remote(&s, Default::default()).await?;

@@ -265,8 +265,22 @@ mod out {
 mod out {
     #[link(name = "winmm")]
     unsafe extern "system" { fn PlaySoundW(what: *const u8, module: *mut std::ffi::c_void, how: u32) -> i32; }
+    /// Through a stream of its own, of the kind that leaves the music of others as loud as it is.
+    /// The easy way below may count as an alarm, and Windows turns everything else down for those.
     pub fn play(x: &[i16], stop: &dyn Fn() -> bool) {
         if stop() { return; }
+        let l: Vec<f32> = x.iter().map(|v| *v as f32 / 32768.).collect();
+        let n = l.len();
+        let (at, off) = (std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)), std::sync::atomic::Ordering::Relaxed);
+        let a2 = at.clone();
+        let gone = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let g2 = gone.clone();
+        let fill = move |b: &mut [f32]| { let i = a2.fetch_add(b.len(), off).min(n); let k = b.len().min(n - i); b[..k].copy_from_slice(&l[i..i + k]); b[k..].fill(0.); };
+        if let Ok(_on) = raftmates_call::device::play("", Box::new(fill), Box::new(move |_| g2.store(true, off))) {
+            // A little longer than the sound, for what still waits in the device.
+            while at.load(off) < n + super::RATE / 10 * 2 && !stop() && !gone.load(off) { std::thread::sleep(std::time::Duration::from_millis(15)); }
+            return;
+        }
         let f = super::wav(x);
         // Waits here until it ends or another begins, since the system reads it while it sounds. In memory, and no beep if it can't.
         unsafe { PlaySoundW(f.as_ptr(), std::ptr::null_mut(), 0x0004 | 0x0002); }

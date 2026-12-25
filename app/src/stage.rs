@@ -226,7 +226,9 @@ impl Be {
             .child(big_btn("c-ear", if n.deaf { Icon::SPEAKER_SLASH_FILL } else { Icon::HEADPHONES }, if n.deaf { t("Listen again", "Bật loa") } else { t("Stop listening", "Tắt loa") }, "Ctrl ⇧ D", if n.deaf { Tone::Off } else { Tone::Plain }).on_click(cx.listener(|be, _, _, cx| calls::deafen(be, cx))))
             .child(row().gap(px(1.)).child(left(big_btn("c-cam", if n.cam.0 { Icon::VIDEO_CAMERA_FILL } else { Icon::VIDEO_CAMERA_SLASH }, if n.cam.0 { t("Turn the camera off", "Tắt camera") } else { t("Turn the camera on", "Bật camera") }, "Ctrl ⇧ V", if n.cam.0 { Tone::On } else { Tone::Plain })).on_click(cx.listener(|be, _, _, cx| calls::camera(be, cx))))
                 .child(caret("c-cam-more", t("Choose the camera", "Chọn camera")).on_click(cx.listener(|be, _, w, cx| calls::camera_menu(be, Spot::Named("c-cam-more".into()), w, cx)))))
-            .child(big_btn("c-share", if share { Icon::SCREENCAST_FILL } else { Icon::SCREENCAST }, if share { t("Stop sharing", "Dừng share") } else { t("Share the screen", "Share màn hình") }, "Ctrl ⇧ S", if share { Tone::On } else { Tone::Plain }).on_click(cx.listener(|be, _, w, cx| calls::share(be, w, cx))))
+            .child(if share {
+                row().gap(px(1.)).child(left(big_btn("c-share", if share { Icon::SCREENCAST_FILL } else { Icon::SCREENCAST }, if share { t("Stop sharing", "Dừng share") } else { t("Share an app or the screen", "Share app hoặc màn hình") }, "Ctrl ⇧ S", if share { Tone::On } else { Tone::Plain })).on_click(cx.listener(|be, _, w, cx| calls::share(be, w, cx)))).child(caret("c-share-more", t("Share another app or screen", "Đổi app hoặc màn hình khác")).on_click(cx.listener(|be, _, w, cx| calls::share_other(be, w, cx)))).into_any_element()
+            } else { big_btn("c-share", if share { Icon::SCREENCAST_FILL } else { Icon::SCREENCAST }, if share { t("Stop sharing", "Dừng share") } else { t("Share an app or the screen", "Share app hoặc màn hình") }, "Ctrl ⇧ S", if share { Tone::On } else { Tone::Plain }).on_click(cx.listener(|be, _, w, cx| calls::share(be, w, cx))).into_any_element() })
             .child(big_btn("c-hand", if n.hand { Icon::HAND_PALM_FILL } else { Icon::HAND_PALM }, if n.hand { t("Lower the hand", "Hạ tay") } else { t("Raise a hand", "Giơ tay") }, "Ctrl ⇧ H", if n.hand { Tone::On } else { Tone::Plain }).on_click(cx.listener(|be, _, _, cx| calls::hand(be, cx))))
             .child(big_btn("c-react", Icon::SMILEY, t("Throw an emoji", "Thả emoji"), "", Tone::Plain).child(spot("c-react")).on_click(cx.listener(|be, _, w, cx| { calls::pop(be, Pop::React, "c-react".into(), w, cx); })))
             .child(big_btn("c-fun", Icon::MUSIC_NOTES, t("Fun sounds", "Tiếng vui"), "", Tone::Plain).child(spot("c-fun")).on_click(cx.listener(|be, _, w, cx| { calls::pop(be, Pop::Fun, "c-fun".into(), w, cx); })))
@@ -345,7 +347,7 @@ impl Be {
             .child(row().gap(px(5.)).child(b("sp-mic", if n.mute { Icon::MICROPHONE_SLASH } else { Icon::MICROPHONE }, if n.mute { t("Turn the microphone on", "Bật mic") } else { t("Turn the microphone off", "Tắt mic") }, "Ctrl ⇧ M", false, n.mute).on_click(cx.listener(|be, _, _, cx| calls::mute(be, cx))))
                 .child(b("sp-ear", if n.deaf { Icon::SPEAKER_SLASH } else { Icon::HEADPHONES }, if n.deaf { t("Listen again", "Bật loa") } else { t("Stop listening", "Tắt loa") }, "Ctrl ⇧ D", false, n.deaf).on_click(cx.listener(|be, _, _, cx| calls::deafen(be, cx))))
                 .child(b("sp-cam", if n.cam.0 { Icon::VIDEO_CAMERA_FILL } else { Icon::VIDEO_CAMERA }, "Camera", "Ctrl ⇧ V", n.cam.0, false).on_click(cx.listener(|be, _, _, cx| calls::camera(be, cx))))
-                .child(b("sp-share", Icon::SCREENCAST, if share { t("Stop sharing", "Dừng share") } else { t("Share the screen", "Share màn hình") }, "Ctrl ⇧ S", share, false).on_click(cx.listener(|be, _, w, cx| calls::share(be, w, cx))))))
+                .child(b("sp-share", Icon::SCREENCAST, if share { t("Stop sharing", "Dừng share") } else { t("Share an app or the screen", "Share app hoặc màn hình") }, "Ctrl ⇧ S", share, false).on_click(cx.listener(|be, _, w, cx| calls::share(be, w, cx))))))
     }
     /// Above the talk of a room: others are calling here.
     pub fn call_bar(&self, room: Id, cx: &mut Context<Self>) -> Option<Div> {
@@ -387,35 +389,45 @@ impl Be {
         use raftmates_call::screen::What;
         let c = th();
         let v = &self.prefs.voice;
-        let ask = s.list.iter().any(|x| x.0.what == What::Ask);
-        let both = !ask && s.list.iter().any(|x| x.0.what == What::Window) && s.list.iter().any(|x| x.0.what == What::Screen);
         let mut screens = 0;
-        let cards = s.list.iter().filter_map(|(x, i)| {
-            let screen = x.what == What::Screen;
-            if screen { screens += 1; }
-            if screen == s.windows || ask { return None; }
-            let on = s.at.as_deref() == Some(&x.id);
-            let (id, id3) = (x.id.clone(), x.id.clone());
-            let name = if screen { t(format!("Screen {screens}"), format!("Màn hình {screens}")) } else { x.name.clone() };
-            Some(col().id(SharedString::from(format!("src-{}", x.id))).w(px(214.)).gap(px(7.)).p(px(7.)).rounded(px(12.)).border_2().border_color(if on { c.hot } else { transparent_black() }).bg(c.bg2).cursor_pointer().when(!on, |d| d.hover(move |s| s.bg(c.bg3)))
-                .child(row().justify_center().h(px(112.)).w_full().rounded(px(7.)).overflow_hidden().bg(black()).map(|d| match i { Some(i) => d.child(img(i.clone()).size_full().object_fit(ObjectFit::Contain)), None => d.text_color(rgb(0x6d8580)).child(ic(if screen { Icon::MONITOR } else { Icon::APP_WINDOW }, 26.)) }))
-                .child(line(name).px(px(3.)).text_size(px(12.5)).font_weight(FontWeight::MEDIUM))
-                .on_click(cx.listener(move |be, e: &ClickEvent, w, cx| { if let Some(Dialog::Share(s)) = &mut be.dialog { s.at = Some(id.clone()); } if e.click_count() == 2 { share_now(be, w, cx); } cx.notify(); })).when(on, |d| d.child(spot(format!("src-{id3}")))))
+        let mut cards = |what: What| s.list.iter().filter(|x| x.src.what == what).map(|x| {
+            let (src, on) = (&x.src, s.at.as_deref() == Some(&x.src.id));
+            if what == What::Screen { screens += 1; }
+            let (id, id3) = (src.id.clone(), src.id.clone());
+            let sign = if what == What::Screen { Icon::MONITOR } else { Icon::APP_WINDOW };
+            let (name, more) = match (src.asks(), what) {
+                (true, What::Window) => (t("One app", "Một app").to_string(), t("Your system then shows the open apps to choose from", "Hệ thống sẽ hiện các app đang mở để bạn chọn").to_string()),
+                (true, _) => (t("The whole screen", "Cả màn hình").to_string(), t("Everything on it can be seen", "Mọi thứ trên màn hình đều thấy được").to_string()),
+                (_, What::Screen) => (t(format!("Screen {screens}"), format!("Màn hình {screens}")), format!("{} × {}", src.w, src.h)),
+                _ if src.app.is_empty() || src.app == src.name => (src.name.clone(), String::new()),
+                _ => (src.app.clone(), src.name.clone()),
+            };
+            let words = col().flex_1().min_w_0().child(line(name).text_size(px(12.5)).line_height(px(17.)).font_weight(FontWeight::MEDIUM)).when(!more.is_empty(), |d| d.child(if src.asks() { div().text_size(px(12.)).line_height(px(17.)).text_color(c.ink3).child(more) } else { line(more).text_size(px(11.5)).line_height(px(16.)).text_color(c.ink3) }));
+            col().id(SharedString::from(format!("src-{}", src.id))).w(px(if src.asks() { 330. } else { 241. })).gap(px(8.)).p(px(7.)).rounded(px(12.)).border_2().border_color(if on { c.hot } else { transparent_black() }).bg(c.bg2).cursor_pointer().when(!on, |d| d.hover(move |s| s.bg(c.bg3)))
+                .when(!src.asks(), |d| d.child(row().justify_center().h(px(126.)).w_full().rounded(px(7.)).overflow_hidden().bg(black()).map(|d| match &x.pic { Some(i) => d.child(img(i.clone()).size_full().object_fit(ObjectFit::Contain)), None => d.text_color(rgb(0x6d8580)).child(ic(sign, 26.)) })))
+                .child(row().gap(px(8.)).px(px(3.)).pb(px(2.)).h(px(if src.asks() { 62. } else { 34. })).child(match &x.badge { Some(i) => img(i.clone()).flex_none().size(px(20.)).into_any_element(), None => div().flex_none().text_color(c.ink2).child(ic(sign, if src.asks() { 28. } else { 18. })).into_any_element() }).child(words))
+                .on_click(cx.listener(move |be, e: &ClickEvent, w, cx| { if let Some(Dialog::Share(s)) = &mut be.dialog { s.at = Some(id.clone()); } if e.click_count() == 2 { share_now(be, w, cx); } cx.notify(); })).when(on, |d| d.child(spot(format!("src-{id3}"))))
         }).collect::<Vec<_>>();
-        let head = self.head(t("Share the screen", "Share màn hình"), cx);
+        let (apps, whole) = (cards(What::Window), cards(What::Screen));
+        let ask = s.list.iter().any(|x| x.src.asks());
+        let other = self.calls.now.as_ref().is_some_and(|n| n.share.0.is_some());
+        let head = self.head(if other { t("Share something else", "Đổi app hoặc màn hình đang share") } else { t("Share an app or the screen", "Share app hoặc màn hình") }, cx);
         let foot = self.foot().child(self.no(t("Cancel", "Thôi"), cx));
-        let tab = |id: &'static str, w: bool, l: &'static str| segment_item(id, s.windows == w).child(l).on_click(cx.listener(move |be, _, _, cx| { if let Some(Dialog::Share(s)) = &mut be.dialog { s.windows = w; s.at = s.list.iter().find(|x| (x.0.what == What::Window) == w).map(|x| x.0.id.clone()); } cx.notify(); }));
+        let part = |l: &'static str, n: Vec<Stateful<Div>>| col().gap(px(8.)).child(small_title(l)).child(row().items_start().flex_wrap().gap(px(10.)).children(n));
+        let body = if s.list.is_empty() { row().justify_center().h(px(190.)).child(self.dots_now()).into_any_element() }
+            else if ask { row().items_start().flex_wrap().gap(px(10.)).children(apps).children(whole).into_any_element() }
+            else { col().gap(px(16.)).child(if apps.is_empty() { col().gap(px(6.)).child(small_title(t("Open apps", "App đang mở"))).child(div().text_size(px(12.5)).text_color(c.ink3).child(t("No open window was found. A window that is minimized shows up once it is opened.", "Không thấy cửa sổ nào đang mở. App đang thu nhỏ thì mở ra là hiện ở đây."))) } else { part(t("Open apps", "App đang mở"), apps) }).when(!whole.is_empty(), |d| d.child(part(t("Whole screen", "Cả màn hình"), whole))).into_any_element() };
         let set = |f: fn(&mut calls::Voice, usize), n: usize| cx.listener(move |be: &mut Be, _: &ClickEvent, _: &mut Window, cx: &mut Context<Be>| { f(&mut be.prefs.voice, n); be.save_prefs(); cx.notify(); });
         let kind = segment("sh-kind").child(segment_item("sharp", !v.smooth).child(ic(Icon::TEXT_T, 13.)).child(t("Sharp text", "Chữ rõ nét")).on_click(set(|v, _| { v.smooth = false; }, 0))).child(segment_item("smooth", v.smooth).child(ic(Icon::PLAY, 13.)).child(t("Smooth motion", "Mượt, cho game và phim")).on_click(set(|v, _| { v.smooth = true; if v.fps < 30 { v.fps = 30; } }, 0)));
         let height = segment("sh-high").children([(720usize, "720p"), (1080, "1080p"), (1440, "1440p"), (0, t("As it is", "Nguyên gốc"))].map(|(n, l)| segment_item(("sh", n), v.height == n).child(l).on_click(set(|v, n| v.height = n, n))));
         let fps = segment("sh-fps").children([15usize, 30, 60].map(|n| segment_item(("fps", n), v.fps as usize == n).child(n.to_string()).on_click(set(|v, n| v.fps = n as u32, n))));
         let sound = v.sound;
+        let alone = s.chosen().is_some_and(|x| x.what == What::Window && x.pid.is_some());
         let tall = f32::from(window.viewport_size().height);
         sheet().w(px(806f32.min(f32::from(window.viewport_size().width) - 40.))).max_h(px(tall * 0.88)).child(head)
-            .when(both, |d| d.child(row().px(px(20.)).pb(px(10.)).child(segment("sh-tab").child(tab("sh-a", false, t("Screens", "Cả màn hình"))).child(tab("sh-b", true, t("Windows", "Một cửa sổ"))))))
-            .child(if ask { row().id("srcs").mx(px(20.)).p(px(16.)).gap(px(12.)).rounded(px(12.)).bg(c.bg2).text_color(c.ink2).child(ic(Icon::MONITOR_ARROW_UP, 24.)).child(div().flex_1().child(t("Your system asks next which screen or window to share.", "Bước tiếp theo hệ thống sẽ hỏi bạn muốn share màn hình hay cửa sổ nào."))) } else if cards.is_empty() { div().id("srcs").px(px(20.)).py(px(26.)).text_color(c.ink3).child(t("No open window was found.", "Không thấy cửa sổ nào đang mở.")) } else { div().id("srcs").flex_1().min_h(px(150.)).overflow_y_scroll().px(px(20.)).child(row().items_start().flex_wrap().gap(px(10.)).children(cards))})
+            .child(div().id("srcs").flex_1().min_h(px(100.)).overflow_y_scroll().px(px(20.)).child(body))
             .child(col().px(px(20.)).pt(px(14.)).gap(px(10.)).child(row().flex_wrap().gap(px(10.)).child(kind).child(height).child(row().gap(px(7.)).child(fps).child(div().text_size(px(12.)).text_color(c.ink3).child(t("pictures a second", "hình mỗi giây")))))
-                .child(row().gap(px(10.)).child(toggle("sh-sound", sound).on_click(cx.listener(move |be, _, _, cx| { be.prefs.voice.sound = !sound; be.save_prefs(); cx.notify(); }))).child(div().child(t("With the sound of this computer", "Kèm tiếng của máy"))).child(div().text_size(px(12.)).text_color(c.ink3).child(t("The voices of the call stay out", "Không lẫn tiếng người trong cuộc gọi")))))
+                .child(row().gap(px(10.)).child(toggle("sh-sound", sound).on_click(cx.listener(move |be, _, _, cx| { be.prefs.voice.sound = !sound; be.save_prefs(); cx.notify(); }))).child(div().child(if alone { t("With the sound of this app", "Kèm tiếng của app này") } else { t("With the sound of this computer", "Kèm tiếng của máy") })).child(div().text_size(px(12.)).text_color(c.ink3).child(if alone { t("Other apps and the call stay out", "Không lẫn tiếng app khác hay cuộc gọi") } else { t("The voices of the call stay out", "Không lẫn tiếng người trong cuộc gọi") }))))
             .child(foot.child(btn("sh-go", Look::Main).child(ic(Icon::SCREENCAST_FILL, 15.)).child(t("Share", "Bắt đầu share")).on_click(cx.listener(|be, _, w, cx| share_now(be, w, cx)))))
     }
 
@@ -481,9 +493,9 @@ fn stage_btn(id: impl Into<ElementId>, i: Icon, words: &'static str) -> Stateful
 }
 pub fn share_now(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
     let Some(Dialog::Share(s)) = &be.dialog else { return };
-    let Some(id) = s.at.clone() else { return };
+    let Some(x) = s.chosen().cloned() else { return };
     be.close_dialog(w, cx);
-    calls::start_share(be, id, cx);
+    calls::start_share(be, &x, cx);
 }
 
 #[cfg(test)]

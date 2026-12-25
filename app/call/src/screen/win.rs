@@ -1,6 +1,6 @@
 //! Screens and windows of Windows, through the same way the system's own tools use since the version of 2018.
 
-use super::{Over, See, Source, Still, What};
+use super::{Badge, Over, See, Source, Still, What};
 use crate::device::Running;
 use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}, mpsc};
 use std::time::{Duration, Instant};
@@ -38,7 +38,7 @@ pub fn sources() -> Vec<Source> {
             i.monitorInfo.cbSize = size_of::<MONITORINFOEXW>() as u32;
             if !GetMonitorInfoW(*m, &mut i as *mut _ as *mut MONITORINFO).as_bool() { continue; }
             let r = i.monitorInfo.rcMonitor;
-            v.push(Source { id: format!("m:{}", m.0 as isize), what: What::Screen, name: String::from_utf16_lossy(&i.szDevice).trim_end_matches('\0').trim_start_matches("\\\\.\\").to_string(), w: (r.right - r.left) as usize, h: (r.bottom - r.top) as usize });
+            v.push(Source { id: format!("m:{}", m.0 as isize), what: What::Screen, name: String::from_utf16_lossy(&i.szDevice).trim_end_matches('\0').trim_start_matches("\\\\.\\").to_string(), app: String::new(), pid: None, badge: None, w: (r.right - r.left) as usize, h: (r.bottom - r.top) as usize });
         }
         let mut l: Vec<HWND> = vec![];
         let _ = EnumWindows(Some(add_window), LPARAM(&mut l as *mut _ as isize));
@@ -54,10 +54,86 @@ pub fn sources() -> Vec<Source> {
             let k = GetWindowTextW(w, &mut n) as usize;
             let mut r = RECT::default();
             if k == 0 || GetWindowRect(w, &mut r).is_err() || r.right - r.left < 80 || r.bottom - r.top < 60 { continue; }
-            v.push(Source { id: format!("w:{}", w.0 as isize), what: What::Window, name: String::from_utf16_lossy(&n[..k]), w: (r.right - r.left) as usize, h: (r.bottom - r.top) as usize });
+            let (app, file) = program(pid);
+            v.push(Source { id: format!("w:{}", w.0 as isize), what: What::Window, name: String::from_utf16_lossy(&n[..k]), app, pid: Some(pid), badge: badge(w, &file), w: (r.right - r.left) as usize, h: (r.bottom - r.top) as usize });
         }
     }
     v
+}
+
+/// The name that a program gives itself, such as "Google Chrome", or else that of its file.
+fn program(pid: u32) -> (String, String) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    use windows::core::{HSTRING, PWSTR, w};
+    unsafe {
+        let Ok(p) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return Default::default() };
+        let (mut b, mut n) = ([0u16; 1024], 1024);
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, PWSTR(b.as_mut_ptr()), &mut n);
+        let _ = CloseHandle(p);
+        if ok.is_err() { return Default::default(); }
+        let file = String::from_utf16_lossy(&b[..n as usize]);
+        let path = HSTRING::from(&file);
+        let own = || -> Option<String> {
+            let size = GetFileVersionInfoSizeW(&path, None);
+            if size == 0 { return None; }
+            let mut d = vec![0u8; size as usize];
+            GetFileVersionInfoW(&path, None, size, d.as_mut_ptr() as _).ok()?;
+            let (mut at, mut n) = (std::ptr::null_mut(), 0);
+            if !VerQueryValueW(d.as_ptr() as _, w!("\\VarFileInfo\\Translation"), &mut at, &mut n).as_bool() || n < 4 { return None; }
+            let l = *(at as *const [u16; 2]);
+            let key = HSTRING::from(format!("\\StringFileInfo\\{:04x}{:04x}\\FileDescription", l[0], l[1]));
+            if !VerQueryValueW(d.as_ptr() as _, &key, &mut at, &mut n).as_bool() || n < 2 { return None; }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(at as *const u16, n as usize));
+            Some(s.trim_end_matches('\0').trim().to_string()).filter(|s| !s.is_empty())
+        };
+        let name = own().unwrap_or_else(|| { let n = file.rsplit('\\').next().unwrap_or("").trim_end_matches(".exe"); let mut c = n.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect()) });
+        (name, file)
+    }
+}
+fn badge(w: HWND, file: &str) -> Option<Badge> {
+    use windows::Win32::UI::Shell::{SHFILEINFOW, SHGFI_ICON, SHGFI_LARGEICON, SHGetFileInfoW};
+    unsafe {
+        let mut r = 0usize;
+        // A program that hangs must not hang this one.
+        let ask = |k: u32, r: &mut usize| { *r = 0; SendMessageTimeoutW(w, WM_GETICON, windows::Win32::Foundation::WPARAM(k as usize), LPARAM(0), SMTO_ABORTIFHUNG | SMTO_BLOCK, 60, Some(r)); };
+        ask(ICON_BIG, &mut r);
+        if r == 0 { r = GetClassLongPtrW(w, GCLP_HICON); }
+        if r == 0 { ask(ICON_SMALL2, &mut r); }
+        if r == 0 { r = GetClassLongPtrW(w, GCLP_HICONSM); }
+        if r != 0 && let Some(b) = drawn(HICON(r as _)) { return Some(b); }
+        // Then the sign of its file has to do.
+        if file.is_empty() { return None; }
+        let mut i = SHFILEINFOW::default();
+        if SHGetFileInfoW(&windows::core::HSTRING::from(file), Default::default(), Some(&mut i), size_of::<SHFILEINFOW>() as u32, SHGFI_ICON | SHGFI_LARGEICON) == 0 || i.hIcon.is_invalid() { return None; }
+        let b = drawn(i.hIcon);
+        let _ = DestroyIcon(i.hIcon);
+        b
+    }
+}
+fn drawn(i: HICON) -> Option<Badge> {
+    const N: i32 = 48;
+    unsafe {
+        let screen = GetDC(None);
+        let dc = CreateCompatibleDC(Some(screen));
+        let f = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: N, biHeight: -N, biPlanes: 1, biBitCount: 32, biCompression: BI_RGB.0, ..Default::default() }, ..Default::default() };
+        let mut at = std::ptr::null_mut();
+        let out = CreateDIBSection(Some(dc), &f, DIB_RGB_COLORS, &mut at, None, 0).ok().and_then(|bmp| {
+            let old = SelectObject(dc, bmp.into());
+            let ok = DrawIconEx(dc, 0, 0, i, N, N, 0, None, DI_NORMAL).is_ok();
+            let _ = GdiFlush();
+            let mut data = std::slice::from_raw_parts(at as *const u8, (N * N * 4) as usize).to_vec();
+            SelectObject(dc, old);
+            let _ = DeleteObject(bmp.into());
+            // Old signs know no half-covered points and leave that byte empty.
+            if data.chunks_exact(4).all(|p| p[3] == 0) { for p in data.chunks_exact_mut(4) { if p[..3] != [0, 0, 0] { p[3] = 255; } } }
+            (ok && data.chunks_exact(4).any(|p| p[3] != 0)).then_some(Badge { size: N as usize, data })
+        });
+        let _ = DeleteDC(dc);
+        ReleaseDC(None, screen);
+        out
+    }
 }
 
 fn item(id: &str) -> Result<GraphicsCaptureItem, String> {
@@ -175,7 +251,7 @@ pub fn watch(id: &str, fps: u32, mut see: See, over: Over) -> Result<Running, St
 }
 
 /// A quick look for the list, in the old way that needs no device.
-pub fn glance(id: &str) -> Option<(usize, usize, Vec<u8>)> { grab(id, true) }
+pub fn glance(id: &str) -> Option<(usize, usize, Vec<u8>)> { grab(id, true).filter(|p| p.2.chunks_exact(4).any(|p| p[..3] != [0, 0, 0])) }
 fn grab(id: &str, small: bool) -> Option<(usize, usize, Vec<u8>)> {
     let (k, n) = id.split_once(':')?;
     let n: isize = n.parse().ok()?;

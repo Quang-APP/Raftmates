@@ -11,6 +11,10 @@ mod wasapi;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Device { pub id: String, pub name: String }
 
+/// A program on this computer, with everything it started itself.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Program { pub pid: u32, pub name: String }
+
 /// A running device. It stops when this is dropped.
 pub struct Running(#[allow(dead_code)] pub(crate) Box<dyn std::any::Any + Send>);
 
@@ -25,7 +29,7 @@ mod here {
     pub fn list(mic: bool) -> Vec<Device> { pulse::list(mic).unwrap_or_default() }
     pub fn record(id: &str, f: Hear, gone: Gone) -> Result<Running, String> { if pulse::here() { pulse::record(id, None, 1, f, gone) } else { alsa::record(f, gone) } }
     pub fn play(id: &str, f: Play, gone: Gone) -> Result<Running, String> { if pulse::here() { pulse::play(id, f, gone) } else { alsa::play(f, gone) } }
-    pub fn overhear(f: Hear) -> Result<Running, String> { pulse::overhear(f) }
+    pub fn overhear(only: Option<Program>, f: Hear) -> Result<Running, String> { pulse::overhear(only, f) }
 }
 #[cfg(windows)]
 mod here {
@@ -33,7 +37,7 @@ mod here {
     pub fn list(mic: bool) -> Vec<Device> { wasapi::list(mic).unwrap_or_default() }
     pub fn record(id: &str, f: Hear, gone: Gone) -> Result<Running, String> { wasapi::record(id, f, gone) }
     pub fn play(id: &str, f: Play, gone: Gone) -> Result<Running, String> { wasapi::play(id, f, gone) }
-    pub fn overhear(f: Hear) -> Result<Running, String> { wasapi::overhear(f) }
+    pub fn overhear(only: Option<Program>, f: Hear) -> Result<Running, String> { wasapi::overhear(only, f) }
 }
 #[cfg(not(any(windows, target_os = "linux")))]
 mod here {
@@ -41,7 +45,7 @@ mod here {
     pub fn list(_: bool) -> Vec<Device> { vec![] }
     pub fn record(_: &str, _: Hear, _: Gone) -> Result<Running, String> { Err("not on this system".into()) }
     pub fn play(_: &str, _: Play, _: Gone) -> Result<Running, String> { Err("not on this system".into()) }
-    pub fn overhear(_: Hear) -> Result<Running, String> { Err("not on this system".into()) }
+    pub fn overhear(_: Option<Program>, _: Hear) -> Result<Running, String> { Err("not on this system".into()) }
 }
 /// The microphones (`mic`) or loudspeakers of this computer.
 pub fn list(mic: bool) -> Vec<Device> { here::list(mic) }
@@ -49,8 +53,8 @@ pub fn list(mic: bool) -> Vec<Device> { here::list(mic) }
 pub fn record(id: &str, f: Hear, gone: Gone) -> Result<Running, String> { here::record(id, f, gone) }
 /// Asks for 480 pairs of samples at a time.
 pub fn play(id: &str, f: Play, gone: Gone) -> Result<Running, String> { here::play(id, f, gone) }
-/// What the other programs of this computer play, without this one: 480 pairs of samples at a time.
-pub fn overhear(f: Hear) -> Result<Running, String> { here::overhear(f) }
+/// What the other programs of this computer play, without this one: 480 pairs of samples at a time. Or only one of them.
+pub fn overhear(only: Option<Program>, f: Hear) -> Result<Running, String> { here::overhear(only, f) }
 
 /// Cuts any stretch of samples into steps of the same length.
 pub(crate) struct Steps { left: Vec<f32>, n: usize }

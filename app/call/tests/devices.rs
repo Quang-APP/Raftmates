@@ -33,12 +33,28 @@ fn plays_records_and_overhears_others_but_not_itself() {
     std::thread::sleep(Duration::from_millis(300));
     let tv: Arc<Mutex<Vec<f32>>> = Default::default();
     let h = tv.clone();
-    let o = overhear(Box::new(move |b| h.lock().unwrap().extend(b.chunks_exact(2).map(|s| s[0])))).unwrap();
+    let o = overhear(None, Box::new(move |b| h.lock().unwrap().extend(b.chunks_exact(2).map(|s| s[0])))).unwrap();
     std::thread::sleep(Duration::from_millis(1800));
     drop(o);
     let b = tv.lock().unwrap().clone();
     let b = &b[b.len() - 24_000..];
     println!("overheard: 1000 Hz {:.3}, own 440 Hz {:.3}", part(b, 1000.0), part(b, 440.0));
+    // Only one program: the one that plays, one that started it, and one that has nothing to do with it.
+    let only = |pid: u32, name: &str| {
+        let tv: Arc<Mutex<Vec<f32>>> = Default::default();
+        let h = tv.clone();
+        let o = overhear(Some(Program { pid, name: name.into() }), Box::new(move |b| h.lock().unwrap().extend(b.chunks_exact(2).map(|s| s[0])))).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        drop(o);
+        let b = tv.lock().unwrap().clone();
+        part(&b[b.len() - 12_000..], 1000.0)
+    };
+    let mut idle = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+    let (it, other) = (only(c.id(), ""), only(idle.id(), "Krita"));
+    println!("only the player {it:.3}, only another {other:.3}");
+    assert!(it > 0.2 && other < 0.001);
+    let _ = idle.kill();
+    let _ = idle.wait();
     let _ = c.kill();
     let _ = c.wait();
     assert!(part(b, 1000.0) > 0.2 && part(b, 440.0) < 0.01);

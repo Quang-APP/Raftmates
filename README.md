@@ -117,12 +117,13 @@ Mục **Chat** nằm dưới Tài liệu ở thanh bên (phím `G` rồi `R`). M
 
 `Alt ↑` `Alt ↓` đổi nhóm, thêm `Shift` thì chỉ qua nhóm có tin mới. Người có quyền chỉ xem vẫn nhắn và bình chọn được, nhưng không tạo nhóm và không gửi file.
 
-## Gọi nhóm và share màn hình
+## Gọi nhóm, share app và màn hình
 
 Mở một nhóm chat hoặc tin nhắn riêng rồi bấm nút điện thoại ở góc trên. Trong nhóm thì ai muốn vào lúc nào cũng được, tên người đang gọi hiện ngay dưới nhóm ở thanh bên. Tin nhắn riêng thì máy bên kia đổ chuông.
 
 - **Giọng nói:** app tự lọc ồn, chống vọng và cân độ lớn. Bấm vào tên một người để chỉnh to nhỏ riêng cho người đó. Muốn giữ phím mới nói thì đổi ở **Cài đặt > Gọi thoại và camera**, ở đó cũng thử được mic.
-- **Share màn hình:** chọn cả màn hình hoặc một cửa sổ, 720p tới cỡ gốc, 15, 30 hoặc 60 hình mỗi giây, kèm tiếng của máy nếu muốn. **Chữ rõ nét** hợp với code và tài liệu, **Mượt** hợp với game và phim. Người khác bấm **Xem stream** mới nhận hình, nên không ai xem thì không tốn mạng.
+- **Share app hoặc màn hình:** bấm nút share là thấy ngay các app đang mở kèm hình xem trước, chọn một app thì người khác chỉ thấy cửa sổ đó, kể cả khi nó bị cửa sổ khác che, và chỉ nghe tiếng của app đó. Muốn thì vẫn chọn được cả màn hình. Mũi tên nhỏ cạnh nút share để đổi sang app khác mà không phải dừng. Có 720p tới cỡ gốc, 15, 30 hoặc 60 hình mỗi giây. **Chữ rõ nét** hợp với code và tài liệu, **Mượt** hợp với game và phim. Người khác bấm **Xem stream** mới nhận hình, nên không ai xem thì không tốn mạng.
+- **Nhạc và app khác giữ nguyên độ lớn:** vào cuộc gọi hay có thông báo, app không làm nhỏ tiếng gì khác.
 - **Camera:** bật tắt bất cứ lúc nào. Không mở phần cuộc gọi ra thì app cũng không tải hình.
 - **Tương tác:** thả emoji bay (cả emoji riêng của nhóm), 12 tiếng vui, giơ tay. Ai không thích tiếng vui thì tắt riêng phía mình.
 - **Vừa gọi vừa làm:** đi sang trang khác thì cuộc gọi vẫn chạy, màn hình đang xem thu nhỏ vào góc. `F11` xem đầy màn hình.
@@ -131,7 +132,7 @@ Phím tắt, dùng được cả lúc đang gõ: `Ctrl Shift M` tắt mở mic, 
 
 Tiếng và hình đi thẳng từ máy này sang máy kia, có mã hóa. Máy chủ của nhóm chỉ giúp các máy tìm thấy nhau nên không tốn thêm đồng nào. Đổi lại, người share gửi hình cho từng người xem: 5 người xem màn hình 1080p thì cần khoảng 10 tới 15 Mbps chiều tải lên, mạng yếu hơn thì app tự giảm nét. Hai máy không nối thẳng được với nhau thì app nhờ máy của một người khác trong cuộc gọi chuyển giúp. Nếu chỉ có hai người và cả hai mạng đều chặn thì cuộc gọi không nối được, lúc đó một người đổi sang mạng khác, ví dụ phát từ điện thoại.
 
-Một cuộc gọi có tối đa 12 người. Trên Linux dùng Wayland, máy sẽ tự hỏi bạn muốn share gì, và phím giữ để nói chỉ chạy khi app đang ở trước mặt. Trên Windows, nếu máy hỏi có cho Raftmates dùng mạng không thì bấm **Cho phép**.
+Một cuộc gọi có tối đa 12 người. Trên Linux dùng Wayland, bạn chọn một app hay cả màn hình rồi hệ thống hiện danh sách để bấm, và phím giữ để nói chỉ chạy khi app đang ở trước mặt. Trên Windows, nếu máy hỏi có cho Raftmates dùng mạng không thì bấm **Cho phép**.
 
 ## Link
 

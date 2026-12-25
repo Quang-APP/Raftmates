@@ -1,6 +1,6 @@
 //! Sound on Windows, shared with all other programs.
 
-use super::{Device, Gone, Hear, Play, Running, Steps};
+use super::{Device, Gone, Hear, Play, Program, Running, Steps};
 use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}, mpsc};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
@@ -38,8 +38,9 @@ pub fn list(mic: bool) -> Result<Vec<Device>, String> {
         }).collect())
     }
 }
+/// Never by the role "for talking": Windows then turns everything else down by 80 % for as long as a call lasts.
 fn device(id: &str, mic: bool) -> windows::core::Result<IMMDevice> {
-    unsafe { if id.is_empty() { all()?.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eCommunications) } else { all()?.GetDevice(&HSTRING::from(id)) } }
+    unsafe { if id.is_empty() { all()?.GetDefaultAudioEndpoint(if mic { eCapture } else { eRender }, eConsole) } else { all()?.GetDevice(&HSTRING::from(id)) } }
 }
 /// Numbers with a point at 48 kHz; Windows turns that into whatever the device wants.
 fn form(ch: u16) -> WAVEFORMATEX { WAVEFORMATEX { wFormatTag: 3, nChannels: ch, nSamplesPerSec: 48_000, nAvgBytesPerSec: 48_000 * 4 * ch as u32, nBlockAlign: 4 * ch, wBitsPerSample: 32, cbSize: 0 } }
@@ -98,6 +99,8 @@ pub fn play(id: &str, mut f: Play, gone: Gone) -> Result<Running, String> {
     let id = id.to_string();
     on_thread("call-ear", Default::default(), move |stop, ready| unsafe {
         let c: IAudioClient = device(&id, false).and_then(|d| d.Activate(CLSCTX_ALL, None)).map_err(say)?;
+        // Said outright as well, since talk and alarms are the kinds that push music aside.
+        if let Ok(c) = c.cast::<IAudioClient2>() { let _ = c.SetClientProperties(&AudioClientProperties { cbSize: size_of::<AudioClientProperties>() as u32, eCategory: AudioCategory_Other, ..Default::default() }); }
         c.Initialize(AUDCLNT_SHAREMODE_SHARED, EASY, 300_000, 0, &form(2), None).map_err(say)?;
         let e = Event(CreateEventW(None, false, false, None).map_err(say)?);
         c.SetEventHandle(e.0).map_err(say)?;
@@ -127,11 +130,11 @@ struct Done(HANDLE);
 impl IActivateAudioInterfaceCompletionHandler_Impl for Done_Impl { fn ActivateCompleted(&self, _: windows::core::Ref<'_, IActivateAudioInterfaceAsyncOperation>) -> windows::core::Result<()> { unsafe { SetEvent(self.0) } } }
 
 /// Everything the computer plays except this program itself. Windows can do that since the version of 2020; before, nothing is heard rather than an echo.
-pub fn overhear(mut f: Hear) -> Result<Running, String> {
+pub fn overhear(only: Option<Program>, mut f: Hear) -> Result<Running, String> {
     on_thread("call-tv", Default::default(), move |stop, ready| unsafe {
         let mut how = AUDIOCLIENT_ACTIVATION_PARAMS {
             ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: std::process::id(), ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } },
+            Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 { ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS { TargetProcessId: only.as_ref().map_or_else(std::process::id, |o| o.pid), ProcessLoopbackMode: if only.is_some() { PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE } else { PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE } } },
         };
         let mut v = std::mem::ManuallyDrop::new(PROPVARIANT::default());
         (*v.Anonymous.Anonymous).vt = VT_BLOB;

@@ -385,9 +385,15 @@ pub fn share(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
     if n.share.0.is_some() { let l = n.line.clone(); return l.share(None); }
     pick_screen(be, w, cx);
 }
-pub fn start_share(be: &mut Be, source: String, cx: &mut Context<Be>) {
-    let v = &be.prefs.voice;
-    let s = Share { source, fps: v.fps, height: v.height, smooth: v.smooth, sound: v.sound };
+/// Something else in place of what is shown now.
+pub fn share_other(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) { if be.calls.now.is_some() { pick_screen(be, w, cx); } }
+pub fn share_of(v: &Voice, source: &screen::Source) -> Share {
+    // Whoever shows one program lets only that one be heard, not the music beside it.
+    let program = source.pid.filter(|_| source.what == screen::What::Window).map(|pid| raftmates_call::device::Program { pid, name: source.app.clone() });
+    Share { source: source.id.clone(), fps: v.fps, height: v.height, smooth: v.smooth, sound: v.sound, program }
+}
+pub fn start_share(be: &mut Be, source: &screen::Source, cx: &mut Context<Be>) {
+    let s = share_of(&be.prefs.voice, source);
     let Some(n) = &mut be.calls.now else { return };
     n.share = (Some(s.clone()), false);
     n.line.share(Some(s));
@@ -453,16 +459,55 @@ pub fn key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> boo
 }
 
 // ---- choosing what to share
-pub struct Sharing { pub list: Vec<(screen::Source, Option<Arc<RenderImage>>)>, pub windows: bool, pub at: Option<String>, _task: Task<()> }
+pub struct Choice { pub src: screen::Source, pub pic: Option<Arc<RenderImage>>, pub badge: Option<Arc<RenderImage>> }
+impl Choice {
+    fn new(src: screen::Source) -> Choice {
+        let badge = src.badge.as_ref().and_then(|b| Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(b.size as u32, b.size as u32, b.data.clone())?)]))));
+        Choice { src, pic: None, badge }
+    }
+}
+pub struct Sharing { pub list: Vec<Choice>, pub at: Option<String>, _task: Task<()> }
+impl Sharing {
+    /// What is open now. Everything keeps its place, so nothing jumps away under the pointer.
+    fn put(&mut self, l: Vec<screen::Source>) {
+        self.list.retain(|c| l.iter().any(|s| s.id == c.src.id));
+        for s in l { match self.list.iter_mut().find(|c| c.src.id == s.id) { Some(c) => { if c.src.badge != s.badge { *c = Choice { pic: c.pic.take(), ..Choice::new(s) }; } else { c.src = s; } } None => self.list.push(Choice::new(s)) } }
+        // Programs first: one of them is what is shown most, and it gives away less than the whole screen.
+        self.list.sort_by_key(|c| c.src.what != screen::What::Window);
+        if !self.list.iter().any(|c| Some(&c.src.id) == self.at.as_ref()) { self.at = self.list.first().map(|c| c.src.id.clone()); }
+    }
+    pub fn step(&mut self, by: isize) {
+        let i = self.list.iter().position(|c| Some(&c.src.id) == self.at.as_ref()).unwrap_or(0) as isize;
+        self.at = self.list.get((i + by).clamp(0, self.list.len().max(1) as isize - 1) as usize).map(|c| c.src.id.clone());
+    }
+    pub fn chosen(&self) -> Option<&screen::Source> { self.list.iter().map(|c| &c.src).find(|s| Some(&s.id) == self.at.as_ref()) }
+    #[cfg(test)]
+    pub fn of(l: Vec<screen::Source>) -> Sharing { let mut s = Sharing { list: vec![], at: None, _task: Task::ready(()) }; s.put(l); s }
+}
 fn pick_screen(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
-    let l = screen::sources();
-    let first = l.first().map(|s| s.id.clone());
-    // One after another, because a picture of each window takes a moment.
+    enum Seen { List(Vec<screen::Source>), Pic(String, RenderImage) }
     let (tx, rx) = async_channel::unbounded();
-    let ids: Vec<String> = l.iter().filter(|s| s.what != screen::What::Ask).map(|s| s.id.clone()).collect();
-    let _ = std::thread::Builder::new().name("glance".into()).spawn(move || for id in ids { if let Some((w, h, d)) = screen::glance(&id) && let Some(i) = small(w, h, d) && tx.try_send((id, i)).is_err() { break; } });
-    let task = cx.spawn_in(w, async move |be, cx| while let Ok((id, i)) = rx.recv().await { if be.update(cx, |be, cx| if let Some(Dialog::Share(s)) = &mut be.dialog && let Some(x) = s.list.iter_mut().find(|x| x.0.id == id) { x.1 = Some(Arc::new(i)); cx.notify(); }).is_err() { break; } });
-    be.show(Dialog::Share(Sharing { windows: !l.iter().any(|s| s.what != screen::What::Window), at: first, list: l.into_iter().map(|s| (s, None)).collect(), _task: task }), cx);
+    // Looks again while the list is open, for what was opened or closed meanwhile. A picture of each window takes a moment, so they come one after another.
+    let _ = std::thread::Builder::new().name("glance".into()).spawn(move || loop {
+        let l = screen::sources();
+        let ids: Vec<String> = l.iter().filter(|s| !s.asks()).map(|s| s.id.clone()).collect();
+        let still = ids.is_empty() && !l.is_empty();
+        if tx.try_send(Seen::List(l)).is_err() { return; }
+        for id in ids { if let Some((w, h, d)) = screen::glance(&id) && let Some(i) = small(w, h, d) && tx.try_send(Seen::Pic(id, i)).is_err() { return; } }
+        if still { return; }
+        std::thread::sleep(Duration::from_millis(1500));
+    });
+    let task = cx.spawn_in(w, async move |be, cx| while let Ok(x) = rx.recv().await {
+        let done = be.update_in(cx, |be, w, cx| if let Some(Dialog::Share(s)) = &mut be.dialog {
+            match x {
+                Seen::List(l) => s.put(l),
+                Seen::Pic(id, i) => if let Some(c) = s.list.iter_mut().find(|c| c.src.id == id) && let Some(old) = c.pic.replace(Arc::new(i)) { cx.drop_image(old, Some(w)); },
+            }
+            cx.notify();
+        });
+        if done.is_err() { break; }
+    });
+    be.show(Dialog::Share(Sharing { list: vec![], at: None, _task: task }), cx);
     let f = be.focus.clone(); w.focus(&f, cx);
 }
 /// A picture of a screen, small enough for a card.

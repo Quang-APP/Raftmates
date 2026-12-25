@@ -32,7 +32,7 @@ impl Default for Options { fn default() -> Options { Options { mic: Mic::default
 
 /// How a screen is shown.
 #[derive(Clone, PartialEq, Debug)]
-pub struct Share { pub source: String, pub fps: u32, pub height: usize, /** Rather fluent than sharp, for games and films. */ pub smooth: bool, pub sound: bool }
+pub struct Share { pub source: String, pub fps: u32, pub height: usize, /** Rather fluent than sharp, for games and films. */ pub smooth: bool, pub sound: bool, /** Only the sound of this one goes along, not that of the whole computer. */ pub program: Option<device::Program> }
 
 #[derive(Debug, Clone)]
 pub enum Event {
@@ -157,7 +157,7 @@ impl Call {
         *at = None;
         if !on { get(&self.s.shown).remove(&(self.s.me.clone(), Kind::Camera)); (self.s.tell)(Event::Showing { kind: Kind::Camera, on: false, why: String::new() }); return; }
         let id = get(&self.options).camera.clone();
-        *at = Some(show(&self.s, Kind::Camera, Share { source: id, fps: 30, height: 720, smooth: true, sound: false }));
+        *at = Some(show(&self.s, Kind::Camera, Share { source: id, fps: 30, height: 720, smooth: true, sound: false, program: None }));
     }
     /// The most to be used for a screen and for a camera, in kb/s.
     pub fn most(&self, screen: u32, camera: u32) { self.s.line.send(Cmd::Most { screen, camera }); }
@@ -255,7 +255,7 @@ fn show(s: &Arc<Shared>, kind: Kind, w: Share) -> Show {
         if w.sound && let Some(x) = s.upgrade() {
             let (line, mut enc, mut b, mut quiet) = (x.line.clone(), opus::Encoder::new(false, 128), Vec::with_capacity(opus::PACK * 2), 0u32);
             let mut t = x.now();
-            if let Ok(r) = device::overhear(Box::new(move |p| {
+            if let Ok(r) = device::overhear(w.program.clone(), Box::new(move |p| {
                 b.extend_from_slice(p);
                 if b.len() < opus::PACK * 2 { return; }
                 quiet = if b.iter().all(|x| x.abs() < 2e-5) { quiet + 1 } else { 0 };

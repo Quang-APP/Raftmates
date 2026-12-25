@@ -109,6 +109,7 @@ pub fn key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> boo
         (_, "escape") => be.close_dialog(w, cx),
         (Some(Dialog::Poll(_)), "enter" | "ctrl-enter") => crate::chat::send_poll(be, w, cx),
         (Some(Dialog::Share(_)), "enter") => crate::stage::share_now(be, w, cx),
+        (Some(Dialog::Share(s)), "left" | "up" | "right" | "down") => { s.step(if matches!(name, "left" | "up") { -1 } else { 1 }); cx.notify(); }
         (Some(Dialog::Confirm { act, .. }), "enter") => { let a = act.clone(); be.close_dialog(w, cx); a(be, w, cx); }
         (Some(Dialog::Form(_)), "enter" | "ctrl-enter") => submit(be, w, cx),
         (Some(Dialog::Picture { list, at, zoom }), "right" | "left" | "down" | "up") => { let n = list.len(); *at = if name == "right" || name == "down" { (*at + 1) % n } else { (*at + n - 1) % n }; *zoom = false; cx.notify(); }

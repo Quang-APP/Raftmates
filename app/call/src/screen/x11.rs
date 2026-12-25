@@ -1,6 +1,6 @@
 //! Screens and windows of X11, read through shared memory.
 
-use super::{Over, See, Source, Still, What};
+use super::{Badge, Over, See, Source, Still, What};
 use crate::device::Running;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}};
 use std::time::{Duration, Instant};
@@ -21,15 +21,17 @@ pub fn sources() -> E<Vec<Source>> {
     let mut v = vec![];
     for (n, m) in c.randr_get_monitors(root, true)?.reply()?.monitors.iter().enumerate() {
         let name = c.get_atom_name(m.name)?.reply().map(|a| String::from_utf8_lossy(&a.name).into_owned()).unwrap_or_default();
-        v.push(Source { id: format!("m:{n}"), what: What::Screen, name, w: m.width as usize, h: m.height as usize });
+        v.push(Source { id: format!("m:{n}"), what: What::Screen, name, app: String::new(), pid: None, badge: None, w: m.width as usize, h: m.height as usize });
     }
-    if v.is_empty() { let g = c.get_geometry(root)?.reply()?; v.push(Source { id: "m:0".into(), what: What::Screen, name: String::new(), w: g.width as usize, h: g.height as usize }); }
+    if v.is_empty() { let g = c.get_geometry(root)?.reply()?; v.push(Source { id: "m:0".into(), what: What::Screen, name: String::new(), app: String::new(), pid: None, badge: None, w: g.width as usize, h: g.height as usize }); }
     let (list, name, utf8, pid, kind, normal) = (atom(&c, "_NET_CLIENT_LIST_STACKING")?, atom(&c, "_NET_WM_NAME")?, atom(&c, "UTF8_STRING")?, atom(&c, "_NET_WM_PID")?, atom(&c, "_NET_WM_WINDOW_TYPE")?, atom(&c, "_NET_WM_WINDOW_TYPE_NORMAL")?);
+    let icon = atom(&c, "_NET_WM_ICON")?;
     let l = c.get_property(false, root, list, AtomEnum::WINDOW, 0, 4096)?.reply()?;
     for w in l.value32().into_iter().flatten().collect::<Vec<_>>().into_iter().rev() {
         let one = || -> E<Option<Source>> {
             // Showing this very window would be a picture in a picture without end.
-            if c.get_property(false, w, pid, AtomEnum::CARDINAL, 0, 1)?.reply()?.value32().and_then(|mut v| v.next()) == Some(std::process::id()) { return Ok(None); }
+            let owner = c.get_property(false, w, pid, AtomEnum::CARDINAL, 0, 1)?.reply()?.value32().and_then(|mut v| v.next());
+            if owner == Some(std::process::id()) { return Ok(None); }
             if c.get_window_attributes(w)?.reply()?.map_state != MapState::VIEWABLE { return Ok(None); }
             let t = c.get_property(false, w, kind, AtomEnum::ATOM, 0, 8)?.reply()?;
             if t.value32().is_some_and(|mut v| { let l: Vec<_> = v.by_ref().collect(); !l.is_empty() && !l.contains(&normal) }) { return Ok(None); }
@@ -38,12 +40,34 @@ pub fn sources() -> E<Vec<Source>> {
             let mut n = c.get_property(false, w, name, utf8, 0, 1024)?.reply()?.value;
             if n.is_empty() { n = c.get_property(false, w, AtomEnum::WM_NAME, AtomEnum::STRING, 0, 1024)?.reply()?.value; }
             if n.is_empty() { return Ok(None); }
-            Ok(Some(Source { id: format!("w:{w}"), what: What::Window, name: String::from_utf8_lossy(&n).into_owned(), w: g.width as usize, h: g.height as usize }))
+            // Two words, each with a zero behind it: the second one is the program.
+            let class = c.get_property(false, w, AtomEnum::WM_CLASS, AtomEnum::STRING, 0, 256)?.reply()?.value;
+            let app = class.split(|b| *b == 0).filter(|b| !b.is_empty()).nth(1).map_or(String::new(), |b| called(&String::from_utf8_lossy(b)));
+            let badge = c.get_property(false, w, icon, AtomEnum::CARDINAL, 0, 1 << 18)?.reply().ok().and_then(|r| badge(&r.value32()?.collect::<Vec<_>>()));
+            Ok(Some(Source { id: format!("w:{w}"), what: What::Window, name: String::from_utf8_lossy(&n).into_owned(), app, pid: owner, badge, w: g.width as usize, h: g.height as usize }))
         };
         // A window may close while it is asked.
         if let Ok(Some(s)) = one() { v.push(s); }
     }
     Ok(v)
+}
+
+/// "google-chrome" is how a program is called among programs. People read Google Chrome.
+fn called(s: &str) -> String {
+    let s = s.rsplit_once('.').filter(|x| x.0.contains('.') && x.1.len() > 2).map_or(s, |x| x.1);
+    s.split(['-', '_', ' ']).filter(|w| !w.is_empty()).map(|w| { let mut c = w.chars(); c.next().map_or(String::new(), |f| f.to_uppercase().chain(c).collect()) }).collect::<Vec<_>>().join(" ")
+}
+/// A window brings its sign in several sizes, one behind the other. The smallest that is still sharp is enough.
+fn badge(v: &[u32]) -> Option<Badge> {
+    let (mut at, mut best) = (0, None::<(usize, usize)>);
+    while let [w, h, ..] = v[at..] {
+        let (w, h) = (w as usize, h as usize);
+        if w == 0 || h == 0 || w > 1024 || h > 1024 || at + 2 + w * h > v.len() { break; }
+        if w == h && best.is_none_or(|b| if b.0 < 40 { w > b.0 } else { w >= 40 && w < b.0 }) { best = Some((w, at + 2)); }
+        at += 2 + w * h;
+    }
+    let (size, at) = best?;
+    Some(Badge { size, data: v[at..at + size * size].iter().flat_map(|p| p.to_le_bytes()).collect() })
 }
 
 /// Memory that the X server writes straight into.
@@ -149,3 +173,22 @@ pub fn watch(id: &str, fps: u32, mut see: See, over: Over) -> Result<Running, St
     Ok(Running(Box::new(end)))
 }
 pub fn glance(id: &str) -> E<(usize, usize, Vec<u8>)> { let mut e = Eye::new(id)?; e.cursor = false; let s = e.look()?; Ok((s.w, s.h, s.data[..s.w * s.h * 4].to_vec())) }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn programs_have_names_to_read() {
+        for (a, b) in [("google-chrome", "Google Chrome"), ("Code", "Code"), ("org.gnome.Nautilus", "Nautilus"), ("jetbrains-idea", "Jetbrains Idea"), ("discord", "Discord"), ("Display-im6.q16", "Display Im6.q16"), ("", "")] { assert_eq!(called(a), b); }
+    }
+    #[test]
+    fn the_right_sign_is_taken() {
+        let one = |n: u32, c: u32| [vec![n, n], vec![c; (n * n) as usize]].concat();
+        let l = [one(16, 1), one(128, 2), one(48, 0xff112233), one(32, 4)].concat();
+        let b = badge(&l).unwrap();
+        assert_eq!((b.size, &b.data[..4]), (48, &[0x33, 0x22, 0x11, 0xff][..]));
+        assert_eq!(badge(&one(16, 1)).unwrap().size, 16);
+        // Cut off, empty, or rubbish.
+        assert!(badge(&one(48, 1)[..100]).is_none() && badge(&[]).is_none() && badge(&[0, 0, 0]).is_none() && badge(&[u32::MAX, u32::MAX, 1]).is_none());
+    }
+}
