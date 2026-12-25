@@ -65,4 +65,27 @@ const B = [
   { i: "card01", t: "card", x: 480, y: 395, w: 190, h: 100, r: I[0] },
 ].map((x, z) => ({ ...x, z: z + 1 }));
 await ops(T.dang, ["page.create", { id: D.sea, kind: "board", title: "Một ngày trong game", icon: "", projectId: P.demo, sort: "a1" }], ["board.edit", { id: D.sea, set: B, del: [] }]);
+// Rooms, and what was said there.
+const G = { fun: id(), idea: id(), name: id(), art: id(), old: id() }, Z = "0123456789abcdefghjkmnpqrstvwxyz", mix = (a, b) => [...a].map((x, i) => Z[(Math.max(0, Z.indexOf(x)) + Math.max(0, Z.indexOf(b[i]))) % 32]).join("");
+await ops(T.dang, ["room.create", { id: G.fun, name: "Xàm xí", icon: "🤪", topic: "Nói gì cũng được" }], ["room.create", { id: G.idea, name: "Ý tưởng", icon: "💡", topic: "Quăng ý tưởng vào đây, đừng chê vội" }],
+  ["room.create", { id: G.name, name: "Đặt tên game", icon: "🎮", topic: "Chốt tên trước khi mở trang Steam", projectId: P.demo }], ["room.create", { id: G.old, name: "Đi biển tháng 8", icon: "🏝️" }]);
+await ops(T.linh, ["room.create", { id: G.art, name: "Đồ họa", icon: "🎨", topic: "Bản nháp, màu và nét vẽ", projectId: P.demo, memberIds: [U.dang, U.tram] }]);
+const say = async (w, roomId, body, more = {}) => { const i = id(); await ops(T[w], ["message.send", { id: i, roomId, body, ...more }]); return i; };
+await say("anh", G.old, "Chốt vé rồi nha"); await ops(T.dang, ["room.update", { id: G.old, archived: true }]);
+await say("tram", G.idea, "Mình nghĩ bè nên có một con mèo ngủ trên mái"); const cat = await say("khoi", G.idea, "Mèo mà ăn vụng cá thì mỗi sáng phải đếm lại thùng cá 😹");
+await say("linh", G.idea, "Vẽ được nè, để mình phác thử", { replyTo: cat }); await say("anh", G.idea, "Cho mèo đội nón lá luôn đi", { replyTo: cat });
+await ops(T.linh, ["message.react", { id: cat, emoji: "😂", on: true }]); await ops(T.tram, ["message.react", { id: cat, emoji: "😂", on: true }]); await ops(T.dang, ["message.pin", { id: cat, on: true }]);
+await say("dang", G.idea, `Tạo issue cho con mèo rồi nha: #[CA-1](issue:${main})\n\n- [x] Mèo ngủ\n- [ ] Mèo ăn vụng\n- [ ] Mèo đội nón lá`);
+await say("linh", G.name, "Tuần sau phải có tên rồi đó mọi người"); await say("khoi", G.name, "Tên tiếng Anh hay tiếng Việt?"); await say("linh", G.name, "Tiếng Anh cho dễ tìm, nhưng đọc lên phải thấy biển");
+const vote = await say("dang", G.name, "", { poll: { q: "Game mình tên gì?", opts: ["Raft & Relax", "Cá Về Bến", "Tiny Tide", "Bè Ơi"].map((text, i) => ({ id: "o" + i, text })), multi: true, add: true, ends: Date.now() + 2 * 864e5 } });
+for (const [w, picks] of [["linh", ["o2", "o0"]], ["khoi", ["o2"]], ["tram", ["o3", "o2"]], ["anh", ["o1"]]]) await ops(T[w], ["poll.vote", { id: vote, picks }]);
+await say("tram", G.name, "Tiny Tide nghe dễ thương ghê"); await say("anh", G.name, `@[Hải Đăng](user:${U.dang}) nhớ kiểm tra tên miền trước khi chốt nha`);
+if (pic) await say("linh", G.art, `![Cảnh biển.png](file:${pic})\nMàu trời lúc 5 giờ chiều, mọi người thấy sao?`);
+await say("tram", G.art, "Đẹp quá trời, giữ y vậy luôn 🧡");
+for (const [w, x] of [["anh", "Trưa nay ai đi ăn bún cá không"], ["khoi", "Có mình"], ["khoi", "Mà quán đó nghỉ thứ Sáu mà"], ["anh", "Trời ơi"], ["anh", "Thôi mì gói"], ["tram", "🍜"], ["linh", em("ca_vui", "🐟") + em("nhay_nhot", "🎉")], ["khoi", "Mì gói thì mình có 3 gói vị cá, đúng chủ đề luôn"]]) await say(w, G.fun, x);
+const dm = mix(U.dang, U.linh);
+await ops(T.linh, ["room.create", { id: dm, kind: "dm", memberIds: [U.linh, U.dang] }]); await say("linh", dm, "Đăng ơi, rảnh gọi mình 10 phút nha"); await say("linh", dm, "Mình muốn hỏi về mấy cái cột buồm");
+for (const r of [G.idea, G.art]) await ops(T.dang, ["seat.set", { roomId: r, read: 99 }]);
+for (const w of ["linh", "khoi", "tram"]) for (const r of [G.idea, G.name, G.fun]) await ops(T[w], ["seat.set", { roomId: r, read: 99 }]);
+await ops(T.dang, ["seat.set", { roomId: G.name, star: true }]);
 console.log(JSON.stringify({ users: Object.keys(T), password: PASS }));

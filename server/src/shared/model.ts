@@ -65,7 +65,7 @@ export interface Notification {
   id: string; userId: string; actorId: string | null; issueId: string; kind: NotificationKind;
   data: Record<string, unknown>; at: number; readAt: number | null;
 }
-export type NotificationKind = "assigned" | "mention" | "comment" | "status" | "due" | "blocked";
+export type NotificationKind = "assigned" | "mention" | "comment" | "status" | "due" | "blocked" | "chat";
 export interface Template { id: string; name: string; title: string; body: Doc | null; props: Partial<Issue>; sort: string }
 
 // Loaded per issue
@@ -105,6 +105,28 @@ export interface Item {
 /** Some of the things on a canvas, see board.ts. */
 export interface Tile { id: string; pageId: string; n: number; items: Item[] }
 export const MAX_ITEMS = 8000;
+/** One place to talk: for everyone, for those in `memberIds`, or between two people ("dm", which one person may also have alone, as notes to themselves).
+ * `n` is the number of its latest message, so what is unread is a subtraction and never a count. */
+export interface Room {
+  id: string; kind: "room" | "dm"; name: string; icon: string; topic: string; projectId: string | null; memberIds: string[] | null;
+  createdBy: string | null; createdAt: number; archivedAt: number | null; n: number; lastAt: number; last: Glimpse | null; pins: Glimpse[];
+}
+/** A message in short: what a list, a quote or a pin shows of it. `k` says what it is when that isn't its words. */
+export interface Glimpse { id: string; n: number; u: string | null; text: string; at: number; k?: "poll" | "file"; by?: string | null }
+/** Messages are numbered in their room from 1 on, without holes: a deleted one stays as an empty place. `files` are copies of what the text names, so a message is whole by itself. */
+export interface Message {
+  id: string; roomId: string; n: number; userId: string | null; body: Doc; replyTo: string | null; quote: Glimpse | null; files: FileMeta[]; poll: Poll | null;
+  /** Who said it first, when it was passed on from another room. */
+  fwd: string | null; createdAt: number; editedAt: number | null; deletedAt: number | null; reactions: Record<string, string[]>; via: string | null;
+}
+export interface Poll { q: string; opts: { id: string; text: string; by: string | null }[]; multi: boolean; anon: boolean; add: boolean; ends: number | null; closed: number | null; votes: Record<string, string[]> }
+/** One person in one room: how far they have read, and what they want to hear. Its id comes from both, see seatId. */
+export interface Seat { id: string; roomId: string; userId: string; read: number; level: "all" | "mentions" | "none"; star: boolean }
+export const MAX_MESSAGE = 10_000;
+export const MAX_ROOMS = 300;
+export const MAX_PINS = 50;
+/** In place of a person: everyone in the room. */
+export const EVERYONE = "everyone-here";
 /** The description lives apart from the issue so lists stay light. */
 export interface Description { id: string; doc: Doc | null; version: number; userId: string | null; at: number }
 
@@ -112,13 +134,14 @@ export interface Models {
   workspace: Workspace; user: User; status: Status; label: Label; project: Project; milestone: Milestone; cycle: Cycle;
   issue: Issue; relation: Relation; view: SavedView; favorite: Favorite; notification: Notification; template: Template;
   comment: Comment; activity: Activity; file: FileMeta; link: Link; projectUpdate: ProjectUpdate; description: Description; emoji: Emoji; page: Page; tile: Tile;
+  room: Room; message: Message; seat: Seat;
 }
 export type ModelName = keyof Models;
 export const BASE_MODELS = [
   "workspace", "user", "status", "label", "project", "milestone", "cycle", "issue", "relation", "view", "favorite",
-  "notification", "template", "projectUpdate", "emoji", "page",
+  "notification", "template", "projectUpdate", "emoji", "page", "room", "seat",
 ] as const satisfies readonly ModelName[];
-export const DETAIL_MODELS = ["comment", "activity", "file", "link", "description", "tile"] as const satisfies readonly ModelName[];
+export const DETAIL_MODELS = ["comment", "activity", "file", "link", "description", "tile", "message"] as const satisfies readonly ModelName[];
 
 export interface Change<M extends ModelName = ModelName> { m: M; id: string; v: Models[M] | null }
 export interface Delta { seq: number; changes: Change[]; actor?: string | null; mid?: string }
@@ -163,6 +186,12 @@ export function newId(now = Date.now()): string {
   const r = crypto.getRandomValues(new Uint8Array(13));
   for (const b of r) t += B32[b & 31];
   return t;
+}
+/** One id made of two, letter by letter, the same whichever comes first. Both ends work it out by themselves: nobody has to ask for their seat in a room, and two people never start two talks with each other. */
+export function mix(a: string, b: string): string {
+  let out = "";
+  for (let i = 0; i < 22; i++) out += B32[(Math.max(0, B32.indexOf(a[i] ?? "0")) + Math.max(0, B32.indexOf(b[i] ?? "0"))) % 32];
+  return out;
 }
 export const ID_RE = /^[0-9a-z_-]{10,40}$/;
 

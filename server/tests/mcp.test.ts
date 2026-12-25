@@ -1,6 +1,6 @@
 import { Client as Mcp, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { newId } from "../src/shared/model";
+import { mix, newId } from "../src/shared/model";
 import { type Client, invite, setup, startServer } from "./server";
 
 /** Real MCP clients against the real server. */
@@ -16,8 +16,8 @@ async function connect(token: string, pin?: string) {
 }
 const say = async (m: Mcp, name: string, args: object = {}) => { const r: any = await m.callTool({ name, arguments: args as any }); return { bad: !!r.isError, text: r.content[0].text as string }; };
 const ask = async (m: Mcp, name: string, args: object = {}) => { const r = await say(m, name, args); if (r.bad) throw new Error(r.text); try { return JSON.parse(r.text); } catch { return r.text; } };
-const READ = ["get_history", "get_inbox", "get_issue", "get_page", "get_progress", "get_workspace", "list_issues", "list_pages", "view_file"], TALK = ["add_comment", "edit_comment", "mark_read", "react"];
-const ALL = [...READ, ...TALK, "add_link", "create_issue", "edit_canvas", "edit_page", "finish_cycle", "link_issues", "post_project_update", "save_cycle", "save_label", "save_milestone", "save_page", "save_project", "save_status", "trash_issue", "trash_page", "update_issue", "update_issues", "upload_file"].sort();
+const READ = ["get_history", "get_inbox", "get_issue", "get_page", "get_progress", "get_workspace", "list_issues", "list_pages", "list_rooms", "read_chat", "view_file"], TALK = ["add_comment", "edit_comment", "edit_message", "mark_read", "react", "send_message"];
+const ALL = [...READ, ...TALK, "add_link", "create_issue", "edit_canvas", "edit_page", "finish_cycle", "link_issues", "post_project_update", "save_cycle", "save_label", "save_milestone", "save_page", "save_project", "save_room", "save_status", "trash_issue", "trash_page", "update_issue", "update_issues", "upload_file"].sort();
 const no = async (m: Mcp, name: string, args: object, why: RegExp) => { const r = await say(m, name, args); expect(r.bad, r.text).toBe(true); expect(r.text).toMatch(why); };
 
 beforeAll(async () => { s = await startServer(); an = await setup(s.url); binh = await invite(an, "Bình", "binh"); xem = await invite(an, "Xem", "xem", "viewer"); key = (await agent(an)).token; });
@@ -176,4 +176,20 @@ test("an agent sends the picture a person pasted, and looks at one", async () =>
     const r = await connect((await agent(an, "Đọc", true)).token); expect((await r.listTools()).tools.map((t) => t.name)).toContain("view_file"); expect((await r.listTools()).tools.map((t) => t.name)).not.toContain("upload_file");
     const loose = sh((await ask(m, "upload_file", { name: "riêng.txt" })).run, "log.txt"); await no(r, "view_file", { file: loose.file }, /no such file/);
   } finally { rmSync(dir, { recursive: true }); }
+});
+
+test("talks in rooms as the person would, and never in a chat of two", async () => {
+  const m = await connect((await agentOf(binh))), [A, B] = await Promise.all([an, binh].map(async (c) => (await c.get("state")).body.me));
+  expect(await ask(m, "save_room", { name: "Đặt tên game", icon: "🎮", topic: "Càng ngộ càng tốt" })).toMatchObject({ name: "Đặt tên game" }); expect((await say(m, "save_room", { name: "dat ten game" })).bad).toBe(true);
+  const r = (await an.all()).room.find((x: any) => x.name === "Đặt tên game").id, first = newId(); await an.ops(["message.send", { id: first, roomId: r, body: "Ai có tên nào hay?" }]);
+  expect((await ask(m, "list_rooms")).find((x: any) => x.name === "Đặt tên game")).toMatchObject({ messages: 1, unread: 1 });
+  const sent = await ask(m, "send_message", { room: "đặt tên game", text: "@an thử **Tiệm Bánh Trên Mây**", reply_to: first }); expect((await ask(m, "read_chat", { room: "Đặt tên game" })).messages).toMatchObject([{ id: first, by: "an" }, { id: sent.id, by: "binh", agent: "Claude Code", text: "@an thử **Tiệm Bánh Trên Mây**", answers: { id: first, by: "an" } }]);
+  expect((await an.all()).notification.some((n: any) => n.kind === "chat" && n.issueId === r)).toBe(true); const mine = await connect((await agentOf(an))); expect((await ask(mine, "get_inbox")).some((n: any) => n.room === "Đặt tên game" && n.why === "mention")).toBe(true);
+  await ask(m, "send_message", { room: "Đặt tên game", poll: { question: "Tên nào?", choices: ["Tiệm Bánh Trên Mây", "Bánh Bay"], hours: 24 } }); const p = (await ask(m, "read_chat", { room: "Đặt tên game", limit: 1 })); expect(p).toMatchObject({ messages: [{ poll: { question: "Tên nào?", choices: [{ text: "Tiệm Bánh Trên Mây", votes: 0 }, { text: "Bánh Bay", votes: 0 }] } }] }); expect(p.more_before).toBe(p.messages[0].id);
+  await ask(m, "react", { message: first, emoji: "🎉" }); expect((await ask(m, "read_chat", { query: "ten nao hay" })).messages).toMatchObject([{ id: first, room: "Đặt tên game", reactions: { "🎉": 1 } }]); expect((await say(m, "react", { emoji: "🎉" })).bad).toBe(true);
+  await ask(m, "edit_message", { message: sent.id, text: "đổi ý rồi" }); await ask(m, "edit_message", { message: sent.id, remove: true }); expect((await say(m, "edit_message", { message: first, remove: true })).bad).toBe(true); expect((await ask(m, "read_chat", { room: "Đặt tên game", before: p.messages[0].id })).messages.map((x: any) => x.id)).toEqual([first]);
+  // What two say to each other, and what is said in a room Bình is not in.
+  await an.ops(["room.create", { id: mix(A, B), kind: "dm", memberIds: [B] }]); await an.ops(["message.send", { id: newId(), roomId: mix(A, B), body: "bí mật con thỏ" }]); const x = newId(); await an.ops(["room.create", { id: x, name: "Chỉ An", memberIds: [] }], ["message.send", { id: newId(), roomId: x, body: "bí mật con rùa" }]);
+  expect((await ask(m, "list_rooms")).map((q: any) => q.name)).not.toContain("Chỉ An"); expect((await ask(m, "read_chat", { query: "bi mat con" })).messages ?? []).toEqual([]); expect((await say(m, "read_chat", { room: "Chỉ An" })).bad).toBe(true); expect((await say(m, "send_message", { room: "Chỉ An", text: "x" })).bad).toBe(true);
+  expect(JSON.stringify(await ask(m, "get_inbox", { all: true }))).not.toContain("thỏ");
 });

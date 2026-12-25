@@ -2,18 +2,19 @@ import { cleanDoc } from "../shared/doc";
 import type { ModelName } from "../shared/model";
 import { ID_RE } from "../shared/model";
 import { ITEM } from "./board";
+import { wellMade } from "./chat";
 import { TABLES } from "./db";
 import { Err } from "./util";
 
 export const SNAPSHOT_MODELS: ModelName[] = [
   "workspace", "user", "status", "label", "project", "milestone", "cycle", "issue", "relation", "view", "favorite", "notification", "template", "projectUpdate", "emoji",
-  "comment", "activity", "file", "link", "description", "page", "tile",
+  "comment", "activity", "file", "link", "description", "page", "tile", "room", "message", "seat",
 ];
-/** What a backup from before 1.3.0 or 1.4.0 lacks. */
-const LATER = new Set<ModelName>(["page", "tile"]);
+/** What a backup from before 1.3.0, 1.4.0 or 1.5.0 lacks. */
+const LATER = new Set<ModelName>(["page", "tile", "room", "message", "seat"]);
 
 /** Checks a backup from top to bottom before a single row is replaced. */
-export function readSnapshot(x: any): { nextNumber: number; data: Record<string, any[]> } {
+export function readSnapshot(x: any): { nextNumber: number; data: Record<string, any[]>; hidden: string[] } {
   const bad = (why: string): never => { throw new Err(400, "bad_backup", `This is not a usable backup: ${why}`); };
   // "be" is what the app was called before 1.0.1.
   if (!["raftmates", "be"].includes(x?.app) || !x.data || typeof x.data !== "object") bad("not made by this app");
@@ -40,9 +41,10 @@ export function readSnapshot(x: any): { nextNumber: number; data: Record<string,
     });
   }
   for (const t of data.tile) if (!Array.isArray(t.items) || !t.items.every((x: unknown) => ITEM.safeParse(x).success)) bad("tile");
+  for (const m of ["room", "message", "seat"] as const) if (!data[m].every((v) => wellMade(m, v))) bad(m);
   if (data.workspace.length !== 1 || data.workspace[0].id !== "ws") bad("workspace");
   if (!data.status.length) bad("no statuses");
   const st = new Set(data.status.map((s) => s.id));
   if (data.issue.some((i) => !st.has(i.statusId))) bad("an issue has no status");
-  return { nextNumber: Number.isInteger(x.nextNumber) ? x.nextNumber : 1, data };
+  return { nextNumber: Number.isInteger(x.nextNumber) ? x.nextNumber : 1, data, hidden: Array.isArray(x.hidden) ? x.hidden.filter((i: unknown) => typeof i === "string") : [] };
 }

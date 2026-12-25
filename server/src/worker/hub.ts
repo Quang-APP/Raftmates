@@ -1,12 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FileMeta, ModelName, Role, User } from "../shared/model";
-import { BASE_MODELS, CHUNK, DROP_MAX, ID_RE, MAX_EMOJI, MAX_FILE, MIN_PASSWORD, PALETTE, RANK, STORAGE_CAP, fold, newId } from "../shared/model";
+import { BASE_MODELS, CHUNK, DROP_MAX, ID_RE, MAX_EMOJI, MAX_FILE, MIN_PASSWORD, PALETTE, RANK, STORAGE_CAP, fold, mix, newId } from "../shared/model";
 import { docText } from "../shared/doc";
-import { Db } from "./db";
+import { Db, type Touched, hide } from "./db";
 import { measure, sniff } from "./files";
 import { fail, type Env } from "./index";
 import { Err, bearer, hmacHex, json, randomToken, readJson, sameSecret, sha } from "./util";
 import { itemsOf, wordsOf } from "./board";
+import { enter, indexChat, pageOf, words as chatWords } from "./chat";
 import { type Ctx, type Event, daily, indexPages, runOps, seed, setSearch } from "./ops";
 import { cap, follow, unfurl } from "./unfurl";
 import { github } from "./github";
@@ -96,7 +97,20 @@ export class Hub extends DurableObject<Env> {
       }
       case "GET history/:id":
         return json(db.all(`SELECT version,doc,userId,at FROM descHistory WHERE issueId=? ORDER BY version DESC`, m![2]).map((r) => ({ ...r, doc: r.doc && JSON.parse(r.doc) })));
-      case "GET search": return json(this.search(url.searchParams.get("q") ?? "", url.searchParams.has("pages")));
+      case "GET room/:id": {
+        const r = db.get("room", m![2]);
+        if (!r || !db.visible("room", r, user.id)) throw new Err(404, "gone");
+        const { messages, ...ends } = pageOf(db, r, url.searchParams);
+        return json({ seq: db.seq(), ...ends, changes: messages.map((v) => ({ m: "message", id: v.id, v: hide("message", v, user.id) })) });
+      }
+      case "GET room/:id/files": {
+        if (!db.get("room", m![2]) || !db.inRoom(m![2], user.id)) throw new Err(404, "gone");
+        return json(db.list("message", `WHERE roomId=? AND files<>'[]' ORDER BY n DESC LIMIT 200`, m![2]).map((v) => ({ id: v.id, n: v.n, u: v.userId, at: v.createdAt, files: v.files })));
+      }
+      case "GET search": {
+        const p2 = url.searchParams, q = p2.get("q") ?? "", room = p2.get("room");
+        return json(room ? this.talk(q, user.id, room) : [...this.search(q, p2.has("pages")), ...(p2.has("chat") ? this.talk(q, user.id).slice(0, 12) : [])]);
+      }
       case "POST logout":
         db.run(`DELETE FROM session WHERE id=?`, me.sid);
         this.kick((s) => s.s === me.sid);
@@ -160,7 +174,7 @@ export class Hub extends DurableObject<Env> {
         if (!f || f.createdBy !== user.id) throw new Err(404, "gone");
         return json({ ready: f.ready, parts: f.ready ? [] : await this.env.FILES.getByName(f.id).sizes() });
       }
-      case "GET storage": return json(this.storageInfo(admin));
+      case "GET storage": return json(this.storageInfo(admin ? user.id : null));
       case "POST storage/purge": only(admin); return json(await this.purgeFiles(true));
 
       // links
@@ -199,7 +213,7 @@ export class Hub extends DurableObject<Env> {
       }
 
       // backups
-      case "GET export": only(member); return new Response(JSON.stringify(this.snapshot(admin ? null : user.id)), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
+      case "GET export": only(member); return new Response(JSON.stringify(this.snapshot(admin ? null : user.id, user.id)), { headers: { "content-type": "application/json", "cache-control": "no-store" } });
       case "GET backups": only(admin); return json(db.all(`SELECT * FROM backup ORDER BY at DESC`));
       case "POST backups": only(admin); return json(await this.backup("manual"));
       case "POST backups/:id/restore": {
@@ -363,6 +377,7 @@ export class Hub extends DurableObject<Env> {
       db.run(`UPDATE token SET data=? WHERE hash=?`, JSON.stringify({ ...d, uses: d.uses - 1 }), t.hash);
       db.put("user", user);
       db.run(`INSERT INTO cred VALUES (?,?,?,?)`, user.id, h.salt, h.hash, Date.now());
+      for (const x of db.list("room", `WHERE memberIds IS NULL`)) enter(db, x, user.id);
     });
     this.broadcast(r.changes, r.seq, user.id);
     return this.signIn(req, user.id);
@@ -381,12 +396,13 @@ export class Hub extends DurableObject<Env> {
   private bootstrap(url: URL, user: User): Response {
     if (this.db.meta("origin") !== url.origin) this.db.setMeta("origin", url.origin);
     const { db } = this, s = url.searchParams.get("since");
-    if (s !== null && /^\d+$/.test(s)) { const d = db.since(Number(s), user.id); if (d) return json({ me: user.id, delta: d }); }
+    if (s !== null && /^\d+$/.test(s)) { const d = db.since(Number(s), user.id); if (d) { d.changes.push(...this.seats(user.id)); return json({ me: user.id, delta: d }); } }
     const full: Record<string, unknown[]> = {};
+    this.keepMarks();
     for (const m of BASE_MODELS) {
       if (m === "notification") full[m] = db.list(m, `WHERE userId=? ORDER BY at DESC LIMIT 300`, user.id);
       else if (m === "projectUpdate") full[m] = db.list(m, `ORDER BY at DESC LIMIT 200`);
-      else full[m] = db.list(m).filter((v) => db.visible(m, v, user.id));
+      else full[m] = db.list(m).filter((v) => db.visible(m, v, user.id)).map((v) => hide(m, v, user.id));
     }
     return json({ me: user.id, seq: db.seq(), full });
   }
@@ -397,18 +413,20 @@ export class Hub extends DurableObject<Env> {
     const { db } = this, mid = `${me.user.id}:${b.id}`;
     // A phone that lost the answer sends the same change again. It must count once.
     if (db.one(`SELECT 1 FROM mutation WHERE id=?`, mid)) return json({ seq: db.seq(), changes: [], repeat: true });
+    // A seat that is changed now must not be overtaken by an older mark.
+    if (b.ops.some((o: any) => o?.op === "seat.set")) this.keepMarks();
     return json(this.commit({ user: me.user }, (c) => { runOps(c, b.ops); db.run(`INSERT INTO mutation VALUES (?,?)`, mid, c.now); }, b.id));
   }
   commit(who: Pick<Ctx, "user" | "via">, f: (c: Ctx) => void, mid?: string) {
     const { db } = this, events: Event[] = [], c: Ctx = { db, user: who.user, via: who.via, now: Date.now(), events };
     const r = db.tx(() => f(c));
     const uid = who.user?.id ?? null;
-    this.broadcast(r.changes, r.seq, uid, mid);
+    this.broadcast(r.changes, r.seq, uid, mid, c.hush);
     if (r.changes.some((x) => x.m === "user")) this.dropInactive();
     if (events.length) this.announce(events, who.user);
-    return { seq: r.seq || db.seq(), changes: uid ? r.changes.map((x) => db.load(x.m, x.id, uid)) : [] };
+    return { seq: r.seq || db.seq(), changes: uid ? db.news(r.changes, uid) : [] };
   }
-  private broadcast(changes: { m: ModelName; id: string; owner: string | null }[], seq: number, actor: string | null, mid?: string) {
+  private broadcast(changes: Touched[], seq: number, actor: string | null, mid?: string, hush = false) {
     if (!changes.length) return;
     const socks = this.ctx.getWebSockets(), cache = new Map<string, string>();
     for (const ws of socks) {
@@ -416,17 +434,16 @@ export class Hub extends DurableObject<Env> {
       if (!a) continue;
       let msg = cache.get(a.u);
       if (!msg) {
-        const mine = changes.filter((c) => !c.owner || c.owner === a.u).map((c) => this.db.load(c.m, c.id, a.u));
-        msg = JSON.stringify({ t: "delta", seq, changes: mine, actor, mid: a.u === actor ? mid : undefined });
+        msg = JSON.stringify({ t: "delta", seq, changes: this.db.news(changes, a.u), actor: hush && a.u !== actor ? null : actor, mid: a.u === actor ? mid : undefined });
         cache.set(a.u, msg);
       }
       try { ws.send(msg); } catch { /* it is closing; it will catch up when it returns */ }
     }
   }
-  /** Where the words stand, best first. */
+  /** Where the words stand, best first. What was said in chat is looked for apart, see talk. */
   found(q: string, max: number) {
     const words = fold(q.normalize("NFC")).split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(0, 8);
-    return { words, rows: words.length ? this.db.all<{ key: string; issueId: string }>(`SELECT key, issueId FROM search WHERE search MATCH ? ORDER BY rank LIMIT ?`, words.map((w) => `text:"${w}"*`).join(" AND "), max) : [] };
+    return { words, rows: words.length ? this.db.all<{ key: string; issueId: string }>(`SELECT key, issueId FROM search WHERE search MATCH ? AND (key<'m:' OR key>='m;') ORDER BY rank LIMIT ?`, words.map((w) => `text:"${w}"*`).join(" AND "), max) : [] };
   }
   private search(q: string, pages: boolean) {
     const { db } = this;
@@ -445,6 +462,34 @@ export class Hub extends DurableObject<Env> {
     return out;
   }
 
+  /** What was said about it, the latest first, in one room or in all this person can see. */
+  private talk(q: string, userId: string, room?: string) {
+    const { db } = this, first = fold(q.normalize("NFC")).split(/[^\p{L}\p{N}]+/u).filter(Boolean)[0];
+    indexChat(db);
+    return this.talkRows(q, room).filter((m) => db.visible("message", m, userId)).slice(0, 60).map((m) => {
+      const src = chatWords(m).normalize("NFC").replace(/\s+/g, " "), at = fold(src).indexOf(first);
+      return { roomId: m.roomId, messageId: m.id, n: m.n, userId: m.userId, at: m.createdAt, snippet: (at > 40 ? "…" : "") + src.slice(at > 40 ? at - 40 : 0, Math.max(at, 0) + 110) };
+    });
+  }
+  /** The latest messages with these words, whoever may see them: whoever asks has to look at that. */
+  talkRows(q: string, room?: string) {
+    const { db } = this, words = fold(q.normalize("NFC")).split(/[^\p{L}\p{N}]+/u).filter(Boolean).slice(0, 8);
+    if (!words.length) return [];
+    const rows = db.all<{ key: string }>(`SELECT key FROM search WHERE search MATCH ? AND key>='m:' AND key<'m;'${room ? " AND issueId=?" : ""} ORDER BY rowid DESC LIMIT 200`, words.map((w) => `text:"${w}"*`).join(" AND "), ...(room ? [room] : []));
+    return rows.flatMap((r) => { const m = db.get("message", r.key.slice(2)); return m && !m.deletedAt ? [m] : []; });
+  }
+  private marks = new Map<string, { room: string; user: string; n: number }>();
+  private keepMarks() {
+    const { db } = this, l = [...this.marks];
+    this.marks.clear();
+    for (const [i, x] of l) {
+      const s = db.get("seat", i);
+      if (s && s.read < x.n) db.run(`UPDATE seat SET read=? WHERE id=?`, x.n, i); else if (!s && db.get("room", x.room)) db.put("seat", { id: i, roomId: x.room, userId: x.user, read: x.n, level: "all", star: false }, false);
+    }
+  }
+  /** Read marks are in no log, so whoever comes back gets them all: a handful for each room. */
+  private seats(userId: string) { this.keepMarks(); return this.db.list("seat").filter((v) => this.db.visible("seat", v, userId)).map((v) => ({ m: "seat" as const, id: v.id, v: hide("seat", v, userId) })); }
+
   // ==== live connections =========================================================================================
   private openSocket(req: Request, me: Me): Response {
     if (req.headers.get("upgrade") !== "websocket") throw new Err(426, "bad_request");
@@ -462,6 +507,7 @@ export class Hub extends DurableObject<Env> {
     const a = ws.deserializeAttachment() as Sock;
     if (m?.t === "hello") {
       const d = Number.isInteger(m.seq) ? this.db.since(m.seq, a.u) : null;
+      d?.changes.push(...this.seats(a.u));
       ws.send(JSON.stringify(d ? { t: "delta", ...d, hello: true, build: this.env.BUILD ?? "dev" } : { t: "resync", build: this.env.BUILD ?? "dev" }));
       this.presence();
     } else if (m?.t === "at") {
@@ -469,6 +515,16 @@ export class Hub extends DurableObject<Env> {
       if (a.issue === issue && a.edit === edit) return;
       ws.serializeAttachment({ ...a, issue, edit });
       this.presence();
+    } else if (m?.t === "read" && typeof m.room === "string" && Number.isInteger(m.n)) {
+      const r = this.db.get("room", m.room), n = Math.min(m.n, r?.n ?? 0);
+      if (!r || !this.db.visible("room", r, a.u)) return;
+      const i = mix(r.id, a.u);
+      if (n <= (this.marks.get(i)?.n ?? this.db.get("seat", i)?.read ?? 0)) return;
+      // The others see it now, but it is written down a little later: in a lively talk that is once for many messages.
+      if (!this.marks.size) setTimeout(() => this.keepMarks(), 6000);
+      this.marks.set(i, { room: r.id, user: a.u, n });
+      const msg = JSON.stringify({ t: "read", u: a.u, room: r.id, n });
+      for (const w of this.ctx.getWebSockets()) { const b = w.deserializeAttachment() as Sock | null; if (w !== ws && b && this.db.visible("room", r, b.u)) try { w.send(msg); } catch { /* closing */ } }
     } else if (m?.t === "cur" && a.issue && [m.x, m.y].every((v) => typeof v === "number" && Number.isFinite(v))) {
       // Where somebody points on a canvas. Told to the others on it and never kept.
       const msg = JSON.stringify({ t: "cur", u: a.u, page: a.issue, x: Math.round(m.x), y: Math.round(m.y) });
@@ -582,14 +638,14 @@ export class Hub extends DurableObject<Env> {
     db.put("file", next, false);
     return json(next);
   }
-  private storageInfo(admin: boolean) {
+  private storageInfo(admin: string | null) {
     const { db } = this;
     const by = db.all(`SELECT kind, COUNT(*) n, SUM(size) size FROM file WHERE deletedAt IS NULL GROUP BY kind`);
     const del = db.one(`SELECT COUNT(*) n, COALESCE(SUM(size),0) size FROM file WHERE deletedAt IS NOT NULL`)!;
     return {
       used: this.used(), cap: STORAGE_CAP, database: this.ctx.storage.sql.databaseSize, by, deleted: del,
       saved: db.one<{ s: number | null }>(`SELECT SUM(originalSize - size) s FROM file WHERE originalSize > size`)!.s ?? 0,
-      largest: admin ? db.list("file", `WHERE deletedAt IS NULL AND ready=1 AND kind NOT IN ('thumb','avatar','emoji') ORDER BY size DESC LIMIT 12`) : [],
+      largest: admin ? db.list("file", `WHERE deletedAt IS NULL AND ready=1 AND kind NOT IN ('thumb','avatar','emoji') ORDER BY size DESC LIMIT 40`).filter((f) => db.visible("file", f, admin)).slice(0, 12) : [],
       today: this.usageToday(),
     };
   }
@@ -635,11 +691,13 @@ export class Hub extends DurableObject<Env> {
   }
 
   // ==== backups and daily work ===========================================================================================
-  /** With a userId, leaves out what is private to others. */
-  snapshot(forUser: string | null) {
-    const { db } = this, data: Record<string, unknown[]> = {};
-    for (const m of SNAPSHOT_MODELS) data[m] = db.list(m).filter((v) => !forUser || db.visible(m, v, forUser));
-    return { app: "raftmates", format: 1, at: Date.now(), nextNumber: Number(db.meta("nextNumber") ?? 1), data };
+  /** With a userId, leaves out what is private to others. What is said behind closed doors, and who chose what in a secret vote, no `reader` gets, not even an admin: `hidden` names what is missing. */
+  snapshot(forUser: string | null, reader: string | null = null) {
+    const { db } = this, data: Record<string, unknown[]> = {}, talk = new Set<ModelName>(["room", "message", "seat", "file"]);
+    this.keepMarks();
+    for (const m of SNAPSHOT_MODELS) data[m] = db.list(m).filter((v) => (!forUser || db.visible(m, v, forUser)) && (!reader || !talk.has(m) || db.visible(m, v, reader))).map((v) => (reader && m === "message" ? hide(m, v, reader) : v));
+    const hidden = reader ? db.list("room").filter((r) => !db.visible("room", r, reader)).map((r) => r.id) : [];
+    return { app: "raftmates", format: 1, at: Date.now(), nextNumber: Number(db.meta("nextNumber") ?? 1), ...(hidden.length ? { hidden } : {}), data };
   }
   async backup(kind: "auto" | "manual" | "before") {
     const { db } = this, id = newId();
@@ -666,10 +724,14 @@ export class Hub extends DurableObject<Env> {
     const { db } = this;
     db.tx(() => {
       const people = db.list("user"), ids = new Set(snap.data.user.map((u: any) => u.id)), files = db.list("file"), kept = new Set(snap.data.file.map((f: any) => f.id));
+      // Rooms this file knows of but doesn't hold: they stay as they are now.
+      const has = new Set(snap.data.room.map((r: any) => r.id)), left = snap.hidden.filter((i) => !has.has(i)).flatMap((i) => { const r = db.get("room", i); return r ? [["room", r], ...db.list("message", `WHERE roomId=?`, i).map((v) => ["message", v]), ...db.list("seat", `WHERE roomId=?`, i).map((v) => ["seat", v])] as [ModelName, any][] : []; });
+      for (const f of files) if (!kept.has(f.id) && f.issueId && left.some((x) => x[1].id === f.issueId)) { snap.data.file.push(f); kept.add(f.id); }
       const now = Date.now();
       for (const m of SNAPSHOT_MODELS) db.run(`DELETE FROM "${m}"`);
       db.run(`DELETE FROM search`); db.run(`DELETE FROM searchKey`); db.run(`DELETE FROM pageText`);
       for (const m of SNAPSHOT_MODELS) for (const v of snap.data[m]) db.put(m, v as any, false);
+      for (const [m, v] of left) db.put(m, v, false);
       // Nobody loses their account: people who joined after the backup stay, and today's roles win.
       for (const u of people) {
         if (ids.has(u.id)) db.put("user", { ...(snap.data.user.find((x: any) => x.id === u.id) as User), role: u.role, active: u.active, handle: u.handle }, false);
@@ -679,9 +741,10 @@ export class Hub extends DurableObject<Env> {
       for (const f of files) if (!kept.has(f.id)) db.put("file", { ...f, issueId: null, deletedAt: f.deletedAt ?? now }, false);
       for (const i of db.list("issue")) setSearch(db, "i:" + i.id, i.id, i.title + "\n" + docText(db.get("description", i.id)?.doc));
       for (const c of db.list("comment")) setSearch(db, "c:" + c.id, c.issueId, docText(c.body));
+      for (const x of db.list("message", `WHERE deletedAt IS NULL ORDER BY createdAt`)) setSearch(db, "m:" + x.id, x.roomId, chatWords(x));
       db.setMeta("nextNumber", String(Math.max(snap.nextNumber, (db.one<{ n: number | null }>(`SELECT MAX(number) n FROM issue`)!.n ?? 0) + 1)));
       db.run(`INSERT INTO sync (m,id,owner,at) VALUES ('workspace','ws',NULL,?)`, now);
-      db.setMeta("syncFloor", String(db.seq()));
+      db.setMeta("syncFloor", String(db.seq())); db.setMeta("chatSeq", String(db.seq()));
     });
     for (const w of this.ctx.getWebSockets()) try { w.send(JSON.stringify({ t: "resync", restored: true })); } catch { /* closing */ }
     this.dropInactive();
@@ -699,6 +762,7 @@ export class Hub extends DurableObject<Env> {
     await this.schedule();
     const { db } = this, now = Date.now();
     this.commit({ user: null }, (c) => daily(c));
+    indexChat(db);
     db.run(`DELETE FROM mutation WHERE at<?`, now - 7 * DAY);
     db.run(`DELETE FROM attempt WHERE at<?`, now - DAY);
     db.run(`DELETE FROM token WHERE expiresAt<?`, now);

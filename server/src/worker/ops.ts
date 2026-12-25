@@ -9,31 +9,31 @@ import { Err } from "./util";
 
 /** user is null for work done by the app itself (daily jobs, GitHub). */
 export interface Event { kind: "created" | "done" | "comment"; issueId: string; text?: string }
-export interface Ctx { db: Db; user: User | null; now: number; via?: string; events?: Event[] }
-type Op = { min: Role; schema: z.ZodType<any>; run: (c: Ctx, a: any) => void };
+export interface Ctx { db: Db; user: User | null; now: number; via?: string; events?: Event[]; /** Nobody is told who did this. */ hush?: boolean }
+export type Op = { min: Role; schema: z.ZodType<any>; run: (c: Ctx, a: any) => void };
 
-const id = z.string().regex(ID_RE);
-const idN = id.nullable();
-const name = (max = 80) => z.string().trim().min(1).max(max);
-const text = (max: number) => z.string().max(max);
+export const id = z.string().regex(ID_RE);
+export const idN = id.nullable();
+export const name = (max = 80) => z.string().trim().min(1).max(max);
+export const text = (max: number) => z.string().max(max);
 const color = z.string().regex(/^#[0-9a-f]{6}$/i);
 const date = z.string().refine(isDate, "Not a date").nullable();
 const sort = z.string().regex(/^[0-9A-Za-z]{1,200}$/);
-const doc = z.unknown().transform((v, x) => {
+export const doc = z.unknown().transform((v, x) => {
   const d = cleanDoc(v);
   if (d === null) { x.addIssue({ code: "custom", message: "This text can't be saved (too long or not valid)" }); return z.NEVER; }
   return d;
 });
 const statusType = z.enum(["triage", "backlog", "todo", "started", "done", "canceled"]);
-const obj = z.strictObject;
+export const obj = z.strictObject;
 
-const need = <M extends ModelName>(c: Ctx, m: M, i: string | null | undefined) => {
+export const need = <M extends ModelName>(c: Ctx, m: M, i: string | null | undefined) => {
   const v = c.db.get(m, i);
   if (!v) throw new Err(404, "gone", `${m} not found`);
   return v;
 };
-const fresh = (c: Ctx, m: ModelName, i: string) => { if (c.db.get(m, i)) throw new Err(409, "exists", `${m} already exists`); };
-const atLeast = (c: Ctx, r: Role) => !c.user || RANK[c.user.role] >= RANK[r];
+export const fresh = (c: Ctx, m: ModelName, i: string) => { if (c.db.get(m, i)) throw new Err(409, "exists", `${m} already exists`); };
+export const atLeast = (c: Ctx, r: Role) => !c.user || RANK[c.user.role] >= RANK[r];
 
 // ---- side effects -----------------------------------------------------------------------------------
 export function log(c: Ctx, issueId: string, kind: string, data: Record<string, unknown>) {
@@ -93,7 +93,7 @@ function attach(c: Ctx, fileId: string, issueId: string) {
   if (t) c.db.patch("file", t, { issueId });
   if (i) c.db.patch("issue", i, { fileCount: i.fileCount + 1 });
 }
-const checkUser = (c: Ctx, u: string | null | undefined) => { if (u && !c.db.get("user", u)?.active) throw new Err(400, "bad_user", "That person is no longer in the group"); };
+export const checkUser = (c: Ctx, u: string | null | undefined) => { if (u && !c.db.get("user", u)?.active) throw new Err(400, "bad_user", "That person is no longer in the group"); };
 
 function cleanLabels(c: Ctx, ids: string[]): string[] {
   const out: Label[] = [];
@@ -364,10 +364,10 @@ const viewConfig = obj({
   showDone: z.enum(["all", "recent", "none"]), showSub: z.boolean(), showEmpty: z.boolean(),
 }) satisfies z.ZodType<ViewConfig>;
 
-const op = <S extends z.ZodType>(min: Role, schema: S, run: (c: Ctx, a: z.infer<S>) => void): Op => ({ min, schema, run: run as any });
+export const op = <S extends z.ZodType>(min: Role, schema: S, run: (c: Ctx, a: z.infer<S>) => void): Op => ({ min, schema, run: run as any });
 
 /** Any emoji, or `:id:` for one of the group's own. */
-function react(c: Ctx, now: Record<string, string[]>, emoji: string, on: boolean): Record<string, string[]> {
+export function react(c: Ctx, now: Record<string, string[]>, emoji: string, on: boolean): Record<string, string[]> {
   const own = emoji.startsWith(":") && emoji.endsWith(":");
   // Taking one back must work even after the emoji was deleted.
   if (on && !(own ? c.db.get("emoji", emoji.slice(1, -1)) : isEmoji(emoji))) throw new Err(400, "invalid");
@@ -457,6 +457,7 @@ export const OPS: Record<string, Op> = {
     const p = need(c, "project", a.id);
     for (const i of c.db.list("issue", `WHERE projectId=?`, p.id)) c.db.patch("issue", i, { projectId: null, milestoneId: null });
     for (const x of c.db.list("page", `WHERE projectId=?`, p.id)) c.db.patch("page", x, { projectId: null });
+    for (const x of c.db.list("room", `WHERE projectId=?`, p.id)) c.db.patch("room", x, { projectId: null });
     for (const m of c.db.list("milestone", `WHERE projectId=?`, p.id)) c.db.del("milestone", m);
     for (const u of c.db.list("projectUpdate", `WHERE projectId=?`, p.id)) c.db.del("projectUpdate", u);
     for (const f of c.db.list("favorite", `WHERE targetId=?`, p.id)) c.db.del("favorite", f);
@@ -719,6 +720,7 @@ export const OPS: Record<string, Op> = {
   }),
   "template.save": op("member", obj({ id, name: name(60), title: text(MAX_TITLE).default(""), body: doc.nullable().default(null), props: z.object(issueFields).omit({ title: true, sort: true, parentId: true }).partial().strict().default({}), sort }), (c, a) => c.db.put("template", a as any)),
   "template.delete": op("member", obj({ id }), (c, a) => c.db.del("template", need(c, "template", a.id))),
+  // What chat can do is added in chat.ts.
 };
 
 function lastOwner(c: Ctx, u: User) {

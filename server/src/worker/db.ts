@@ -34,6 +34,11 @@ export const TABLES: { [M in ModelName]: Cols<Models[M]> } = {
     kind: "t", title: "t", icon: "t", projectId: "t?", parentId: "t?", sort: "t", createdBy: "t?", createdAt: "i", updatedBy: "t?", updatedAt: "i", trashedAt: "i?", refs: "j",
   },
   tile: { pageId: "t", n: "i", items: "j" },
+  room: { kind: "t", name: "t", icon: "t", topic: "t", projectId: "t?", memberIds: "j?", createdBy: "t?", createdAt: "i", archivedAt: "i?", n: "i", lastAt: "i", last: "j?", pins: "j" },
+  message: {
+    roomId: "t", n: "i", userId: "t?", body: "j", replyTo: "t?", quote: "j?", files: "j", poll: "j?", fwd: "t?", createdAt: "i", editedAt: "i?", deletedAt: "i?", reactions: "j", via: "t?",
+  },
+  seat: { roomId: "t", userId: "t", read: "i", level: "t", star: "b" },
   description: { doc: "j?", version: "i", userId: "t?", at: "i" },
 };
 export const ALL_MODELS = Object.keys(TABLES) as ModelName[];
@@ -84,14 +89,35 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   (sql) => { create(sql, "page"); sql.exec(`CREATE TABLE IF NOT EXISTS pageText (id TEXT PRIMARY KEY, version INTEGER NOT NULL, title TEXT NOT NULL) WITHOUT ROWID`); },
   // 1.4.0: canvases.
   (sql) => { create(sql, "tile"); sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS tile_page ON tile(pageId, n)`); },
+  // 1.5.0: chat.
+  (sql) => {
+    for (const m of ["room", "message", "seat"] as const) create(sql, m);
+    sql.exec(`CREATE UNIQUE INDEX IF NOT EXISTS message_room ON message(roomId, n)`);
+    // These two only cost something for the few messages they are about.
+    sql.exec(`CREATE INDEX IF NOT EXISTS message_reply ON message(replyTo) WHERE replyTo IS NOT NULL`);
+    sql.exec(`CREATE INDEX IF NOT EXISTS message_files ON message(roomId, n) WHERE files<>'[]'`);
+  },
 ];
 
+/** Takes out what others keep to themselves: who chose what where nobody should know, and how loud somebody wants a room. */
+export function hide(m: ModelName, v: any, userId: string): any {
+  if (m === "seat" && v.userId !== userId) return { ...v, level: "all", star: false };
+  if (m !== "message" || !v.poll?.anon) return v;
+  const seen = new Map<string, string>(), alias = (u: string) => { if (u === userId) return u; if (!seen.has(u)) seen.set(u, "someone-" + String(seen.size + 1).padStart(3, "0")); return seen.get(u)!; };
+  return { ...v, poll: { ...v.poll, votes: Object.fromEntries(Object.entries(v.poll.votes as Record<string, string[]>).map(([k, l]) => [k, l.map(alias)])) } };
+}
+
 const enc = (k: string, v: any) => (v === undefined || v === null ? null : k[0] === "j" ? JSON.stringify(v) : k[0] === "b" ? (v ? 1 : 0) : v);
+
+/** `all` tells also those who can't see it, so it goes away for them. */
+export interface Touched { m: ModelName; id: string; owner: string | null; all?: boolean }
 
 export class Db {
   sql: SqlStorage;
   usage = { read: 0, written: 0, requests: 0 };
-  private changed = new Map<string, { m: ModelName; id: string; owner: string | null }>();
+  private changed = new Map<string, Touched>();
+  /** Who is in the rooms that are not for everyone. */
+  private closed: Map<string, string[]> | null = null;
 
   constructor(private storage: DurableObjectStorage) {
     this.sql = storage.sql;
@@ -162,10 +188,11 @@ export class Db {
     const owner = m === "favorite" || m === "notification" ? v.userId : m === "view" && !v.shared ? v.ownerId : null;
     const k = m + ":" + v.id;
     const prev = this.changed.get(k);
-    this.changed.set(k, { m, id: v.id, owner: prev && prev.owner !== owner ? null : owner });
+    if (m === "room") this.closed = null;
+    this.changed.set(k, { m, id: v.id, owner: prev && prev.owner !== owner ? null : owner, all: prev?.all });
   }
   /** A view that stops being shared must vanish for the others, so its change is announced to everyone. */
-  announce(m: ModelName, id: string) { this.changed.set(m + ":" + id, { m, id, owner: null }); }
+  announce(m: ModelName, id: string) { this.changed.set(m + ":" + id, { m, id, owner: null, all: true }); }
 
   meta(k: string): string | null { return this.one<{ v: string }>(`SELECT v FROM meta WHERE k=?`, k)?.v ?? null; }
   setMeta(k: string, v: string | null) {
@@ -175,7 +202,7 @@ export class Db {
   seq(): number { return this.one<{ s: number | null }>(`SELECT MAX(seq) s FROM sync`)?.s ?? 0; }
 
   /** Runs f in one transaction and returns what changed. Any throw rolls everything back. */
-  tx<T>(f: () => T): { result: T; changes: { m: ModelName; id: string; owner: string | null }[]; seq: number } {
+  tx<T>(f: () => T): { result: T; changes: Touched[]; seq: number } {
     if (this.changed.size) this.changed.clear();
     try {
       return this.storage.transactionSync(() => {
@@ -187,13 +214,28 @@ export class Db {
       });
     } finally {
       this.changed.clear();
+      // What was thrown back may have been about a room.
+      this.closed = null;
     }
   }
   visible(m: ModelName, v: any, userId: string): boolean {
     if (m === "favorite" || m === "notification") return v.userId === userId;
     if (m === "view") return v.shared || v.ownerId === userId;
+    if (m === "room") return !v.memberIds || v.memberIds.includes(userId);
+    if (m === "message" || m === "seat") return this.inRoom(v.roomId, userId);
+    if (m === "file") return !v.issueId || this.inRoom(v.issueId, userId);
     return true;
   }
+  /** False only for a room that is closed to this person. */
+  inRoom(id: string, userId: string): boolean {
+    this.closed ??= new Map(this.all<{ id: string; memberIds: string }>(`SELECT id, memberIds FROM room WHERE memberIds IS NOT NULL`).map((r) => [r.id, JSON.parse(r.memberIds)]));
+    return this.closed.get(id)?.includes(userId) ?? true;
+  }
+  /** What changed, as this person may know it. Of what happens behind a closed door, they hear nothing. */
+  news(changes: Touched[], userId: string): Change[] {
+    return changes.filter((c) => !c.owner || c.owner === userId).flatMap((c) => { const x = this.load(c.m, c.id, userId); return x.v === null && !c.all && this.behind(c.m, c.id) ? [] : [x]; });
+  }
+  private behind(m: ModelName, id: string) { return (m === "room" || m === "message" || m === "seat" || m === "file") && !!this.one(`SELECT 1 FROM "${m}" WHERE id=?`, id); }
   /** Everything after `since` that this person may see; null when the log no longer reaches back that far. */
   since(since: number, userId: string): Delta | null {
     const seq = this.seq();
@@ -203,10 +245,10 @@ export class Db {
     const rows = this.all<{ m: ModelName; id: string }>(
       `SELECT m, id FROM sync WHERE seq > ? AND (owner IS NULL OR owner = ?) GROUP BY m, id LIMIT 3001`, since, userId);
     if (rows.length > 3000) return null;
-    return { seq, changes: rows.map((r) => this.load(r.m, r.id, userId)) };
+    return { seq, changes: rows.map((r) => this.load(r.m, r.id, userId)).filter((x) => x.v !== null || x.m === "room" || !this.behind(x.m, x.id)) };
   }
   load(m: ModelName, id: string, userId: string): Change {
     const v = this.get(m, id);
-    return { m, id, v: v && this.visible(m, v, userId) ? (v as any) : null };
+    return { m, id, v: v && this.visible(m, v, userId) ? (hide(m, v, userId) as any) : null };
   }
 }
