@@ -1,0 +1,7 @@
+* -text
+*.ttf binary
+*.exe binary
+*.gz binary
+*.png binary
+*.ico binary
+*.cso binary
