@@ -13,10 +13,11 @@ for target in ("x86_64-unknown-linux-gnu", "x86_64-pc-windows-gnu"):
         todo += [d["pkg"] for d in nodes[i]["deps"] if any(k["kind"] is None for k in d["dep_kinds"])]
 rows = []
 for p in sorted(seen.values(), key=lambda p: p["name"].lower()):
-    if p["source"] is None and p["name"] in ("raftmates", "raftmates-core"): continue
+    if p["source"] is None and p["name"] in ("raftmates", "raftmates-core", "raftmates-call"): continue
     d = os.path.dirname(p["manifest_path"]); refs = []
-    for f in sorted(glob.glob(d + "/*")):
-        if re.match(r"(?i)(licen[sc]e|copying|notice|unlicense)", os.path.basename(f)) and os.path.isfile(f):
+    # Libraries in C lie inside the crate that builds them, with licences and patent grants of their own.
+    for f in sorted(glob.glob(d + "/*") + (glob.glob(d + "/opus/*") + glob.glob(d + "/vendor/*") + glob.glob(d + "/vendor/third_party/*/*") if p["name"].endswith("-sys") else [])):
+        if re.match(r"(?i)(licen[sc]e|copying|notice|unlicense|patents)", os.path.basename(f)) and os.path.isfile(f):
             t = open(f, errors="replace").read().strip()
             # The same words with another line length are the same text.
             k = hashlib.sha1(re.sub(r"\s+", " ", t).encode()).hexdigest()

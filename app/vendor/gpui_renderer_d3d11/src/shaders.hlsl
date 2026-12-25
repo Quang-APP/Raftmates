@@ -1420,6 +1420,88 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     return color;
 }
 
+// --- films --- //
+
+// Local patch (Raftmates): films in BT.709 with rounded corners, made smaller without losing thin lines and larger without blur.
+cbuffer FilmParams: register(b2) {
+    Bounds film_bounds;
+    Bounds film_mask;
+    Corners film_radii;
+    float2 film_size;
+    float film_opacity;
+    float film_mirror;
+};
+
+Texture2D<float4> t_film_chroma: register(t2);
+
+struct FilmInput {
+    float4 position: SV_Position;
+    float2 at: TEXCOORD0;
+};
+
+FilmInput film_vertex(uint vertex_id: SV_VertexID) {
+    ClippedVertex vertex = clip_to_mask(float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u)), film_bounds, film_mask);
+    FilmInput output;
+    output.position = to_device_position_impl(vertex.position);
+    output.at = float2(lerp(vertex.unit_vertex.x, 1.0 - vertex.unit_vertex.x, film_mirror), vertex.unit_vertex.y);
+    return output;
+}
+
+float film_luma(float2 at) {
+    return t_sprite.SampleLevel(s_sprite, at / film_size, 0.0).r;
+}
+
+// Catmull-Rom in nine looks: the edges of letters stay edges.
+float film_larger(float2 at) {
+    float2 middle = floor(at - 0.5) + 0.5;
+    float2 f = at - middle;
+    float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    float2 w3 = f * f * (-0.5 + 0.5 * f);
+    float2 w12 = w1 + w2;
+    float2 a = middle - 1.0;
+    float2 b = middle + w2 / w12;
+    float2 c = middle + 2.0;
+    float value = (film_luma(float2(a.x, a.y)) * w0.x + film_luma(float2(b.x, a.y)) * w12.x + film_luma(float2(c.x, a.y)) * w3.x) * w0.y
+        + (film_luma(float2(a.x, b.y)) * w0.x + film_luma(float2(b.x, b.y)) * w12.x + film_luma(float2(c.x, b.y)) * w3.x) * w12.y
+        + (film_luma(float2(a.x, c.y)) * w0.x + film_luma(float2(b.x, c.y)) * w12.x + film_luma(float2(c.x, c.y)) * w3.x) * w3.y;
+    return saturate(value);
+}
+
+float4 film_fragment(FilmInput input): SV_Target {
+    float2 at = input.at * film_size;
+    // How many points of the picture lie under one of the screen.
+    float2 points = film_size / max(film_bounds.size, float2(1.0, 1.0));
+    float y = 0.0;
+    float2 c = float2(0.0, 0.0);
+    if (max(points.x, points.y) > 1.05) {
+        // One look takes in two by two.
+        int2 looks = int2(clamp(ceil(points * 0.5), 2.0, 6.0));
+        for (int j = 0; j < looks.y; j++) {
+            for (int i = 0; i < looks.x; i++) {
+                float2 there = at + points * ((float2(i, j) + 0.5) / float2(looks) - 0.5);
+                y += film_luma(there);
+                c += t_film_chroma.SampleLevel(s_sprite, there / film_size, 0.0).rg;
+            }
+        }
+        y /= float(looks.x * looks.y);
+        c /= float(looks.x * looks.y);
+    } else {
+        if (min(points.x, points.y) < 0.95) { y = film_larger(at); } else { y = film_luma(at); }
+        c = t_film_chroma.SampleLevel(s_sprite, input.at, 0.0).rg;
+    }
+    float l = 1.1643836 * (y - 16.0 / 255.0);
+    float2 uv = c - 128.0 / 255.0;
+    float3 color = saturate(float3(l + 1.7927 * uv.y, l - 0.2132 * uv.x - 0.5329 * uv.y, l + 2.1124 * uv.x));
+    // The corners are those of the part that shows.
+    Bounds shown;
+    shown.origin = max(film_bounds.origin, film_mask.origin);
+    shown.size = min(film_bounds.origin + film_bounds.size, film_mask.origin + film_mask.size) - shown.origin;
+    float distance = quad_sdf(input.position.xy, shown, film_radii);
+    return float4(color, film_opacity * saturate(0.5 - distance));
+}
+
 // --- art --- //
 
 // Local patch (Raftmates): written by app/tools/art.py. Change app/tools/art.txt instead.

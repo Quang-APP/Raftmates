@@ -1177,6 +1177,44 @@ pub struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
+    /// Local patch (Raftmates): a moving picture.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub film: Film,
+}
+
+/// Local patch (Raftmates): one picture of a film, in the form in which decoders give it: brightness for each point, and
+/// blue and red for each four (NV12, BT.709, 16 to 235).
+pub trait Nv12: Send + Sync {
+    /// Width and height, both even.
+    fn size(&self) -> (u32, u32);
+    /// `width * height` bytes.
+    fn luma(&self) -> &[u8];
+    /// `width * height / 2` bytes.
+    fn chroma(&self) -> &[u8];
+}
+
+/// Local patch (Raftmates): where a film comes from. A renderer asks for the newest picture just before it draws, so a new
+/// one needs no view to be drawn again, only [`crate::Window::show_films`].
+pub trait Reel: Send + Sync {
+    /// The newest picture, and a number that is another one for every picture.
+    fn now(&self) -> Option<(u64, std::sync::Arc<dyn Nv12>)>;
+}
+
+/// Local patch (Raftmates): what is painted of a film. Its textures stay from picture to picture for as long as `key` is painted.
+#[derive(Clone)]
+#[allow(missing_docs)]
+pub struct Film {
+    pub key: u64,
+    pub reel: std::sync::Arc<dyn Reel>,
+    pub corner_radii: Corners<ScaledPixels>,
+    pub opacity: f32,
+    /// Left and right change places, as in a mirror.
+    pub mirror: bool,
+}
+impl std::fmt::Debug for Film {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Film {}", self.key)
+    }
 }
 
 impl From<PaintSurface> for Primitive {

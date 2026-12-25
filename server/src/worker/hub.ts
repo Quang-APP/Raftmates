@@ -1,13 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import type { FileMeta, ModelName, Role, User } from "../shared/model";
-import { BASE_MODELS, CHUNK, DROP_MAX, ID_RE, MAX_EMOJI, MAX_FILE, MIN_PASSWORD, PALETTE, RANK, STORAGE_CAP, fold, mix, newId } from "../shared/model";
+import { BASE_MODELS, CALL_MOST, CHUNK, DROP_MAX, ID_RE, MAX_EMOJI, MAX_FILE, MIN_PASSWORD, PALETTE, RANK, STORAGE_CAP, fold, mix, newId } from "../shared/model";
 import { docText } from "../shared/doc";
 import { Db, type Touched, hide } from "./db";
 import { measure, sniff } from "./files";
 import { fail, type Env } from "./index";
 import { Err, bearer, hmacHex, json, randomToken, readJson, sameSecret, sha } from "./util";
 import { itemsOf, wordsOf } from "./board";
-import { enter, indexChat, pageOf, words as chatWords } from "./chat";
+import { enter, indexChat, logged, pageOf, words as chatWords } from "./chat";
 import { type Ctx, type Event, daily, indexPages, runOps, seed, setSearch } from "./ops";
 import { bare, brought, cap, follow, publicUrl, unfurl, type Preview } from "./unfurl";
 import { github } from "./github";
@@ -18,7 +18,9 @@ import { SNAPSHOT_MODELS, readSnapshot } from "./snapshot";
 const HOUR = 3_600_000, DAY = 86_400_000, SESSION_DAYS = 60, NEVER = 253_402_300_799_000;
 const HANDLE = /^[a-z0-9][a-z0-9._-]{1,23}$/;
 const COMMON = new Set(["password12", "password123", "1234567890", "12345678910", "qwertyuiop", "qwerty12345", "matkhau123", "matkhau1234", "0123456789", "0987654321", "iloveyou123", "abcdefghij", "1111111111", "0000000000", "passwordpassword"]);
-interface Sock { u: string; s: string; issue: string | null; edit: boolean }
+interface Sock { u: string; s: string; issue: string | null; edit: boolean; call?: Seated | null }
+/** Somebody's place in a call. All who sit in it know when it began, who began it and who was there and left, so nothing has to be written down. */
+interface Seated { room: string; leg: string; f: string; at: number; by: string; past: string[]; since: number }
 interface Me { user: User; sid: string }
 
 /**
@@ -29,6 +31,8 @@ export class Hub extends DurableObject<Env> {
   db: Db;
   private flushed = Date.now();
   private pace = new Pace();
+  /** How long a broken line may take to come back before its call counts as over. */
+  callWait = 20_000;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -431,6 +435,8 @@ export class Hub extends DurableObject<Env> {
     const uid = who.user?.id ?? null;
     this.broadcast(r.changes, r.seq, uid, mid, c.hush);
     if (r.changes.some((x) => x.m === "user")) this.dropInactive();
+    // A room may be gone now, or closed to somebody who sits in its call.
+    if (r.changes.some((x) => x.m === "room" && x.all) && this.seated().length) this.tellCalls();
     if (events.length) this.announce(events, who.user);
     return { seq: r.seq || db.seq(), changes: uid ? db.news(r.changes, uid) : [] };
   }
@@ -509,15 +515,18 @@ export class Hub extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
-    if (typeof data !== "string" || data.length > 2000) return ws.close(1009, "too large");
+    if (typeof data !== "string" || data.length > 16_000) return ws.close(1009, "too large");
     let m: any;
-    try { m = JSON.parse(data); } catch { return; }
+    try { m = JSON.parse(data); } catch { /* answered below */ }
+    if (data.length > 2000 && m?.t !== "sig") return ws.close(1009, "too large");
+    if (!m) return;
     const a = ws.deserializeAttachment() as Sock;
     if (m?.t === "hello") {
       const d = Number.isInteger(m.seq) ? this.db.since(m.seq, a.u) : null;
       d?.changes.push(...this.seats(a.u));
       ws.send(JSON.stringify(d ? { t: "delta", ...d, hello: true, build: this.env.BUILD ?? "dev" } : { t: "resync", build: this.env.BUILD ?? "dev" }));
       this.presence();
+      this.tellCalls([ws]);
     } else if (m?.t === "at") {
       const issue = typeof m.issue === "string" && ID_RE.test(m.issue) ? m.issue : null, edit = m.edit === true && !!issue;
       if (a.issue === issue && a.edit === edit) return;
@@ -533,14 +542,97 @@ export class Hub extends DurableObject<Env> {
       this.marks.set(i, { room: r.id, user: a.u, n });
       const msg = JSON.stringify({ t: "read", u: a.u, room: r.id, n });
       for (const w of this.ctx.getWebSockets()) { const b = w.deserializeAttachment() as Sock | null; if (w !== ws && b && this.db.visible("room", r, b.u)) try { w.send(msg); } catch { /* closing */ } }
+    } else if (m?.t === "call") this.sit(ws, a, m);
+    else if (m?.t === "sig" && a.call && typeof m.to === "string" && typeof m.d === "string") {
+      // How two machines find each other. What they say afterwards goes straight from one to the other.
+      const to = this.seated().find((x) => x.a.call.leg === m.to && x.a.call.room === a.call!.room);
+      if (to) try { to.ws.send(JSON.stringify({ t: "sig", from: a.call.leg, u: a.u, d: m.d })); } catch { /* closing */ }
+    } else if (m?.t === "nay" && typeof m.room === "string") {
+      const r = this.db.get("room", m.room);
+      if (!r || !this.db.visible("room", r, a.u)) return;
+      const msg = JSON.stringify({ t: "nay", room: r.id, u: a.u });
+      for (const w of this.ctx.getWebSockets()) { const b = w.deserializeAttachment() as Sock | null; if (w !== ws && b && (b.u === a.u || b.call?.room === r.id)) try { w.send(msg); } catch { /* closing */ } }
     } else if (m?.t === "cur" && a.issue && [m.x, m.y].every((v) => typeof v === "number" && Number.isFinite(v))) {
       // Where somebody points on a canvas. Told to the others on it and never kept.
       const msg = JSON.stringify({ t: "cur", u: a.u, page: a.issue, x: Math.round(m.x), y: Math.round(m.y) });
       for (const w of this.ctx.getWebSockets()) if (w !== ws && (w.deserializeAttachment() as Sock | null)?.issue === a.issue) try { w.send(msg); } catch { /* closing */ }
     }
   }
-  async webSocketClose(ws: WebSocket, code: number) { try { ws.close(code === 1005 || code === 1006 ? 1000 : code); } catch { /* already closed */ } this.presence(ws); }
-  async webSocketError(ws: WebSocket) { this.presence(ws); }
+  async webSocketClose(ws: WebSocket, code: number) { try { ws.close(code === 1005 || code === 1006 ? 1000 : code); } catch { /* already closed */ } this.gone(ws); }
+  async webSocketError(ws: WebSocket) { this.gone(ws); }
+  private gone(ws: WebSocket) {
+    this.presence(ws);
+    const a = ws.deserializeAttachment() as Sock | null;
+    if (a?.call) { this.rise(ws, a, false); this.tellCalls(); }
+  }
+
+  // ==== calls ======================================================================================================
+  // The server only knows who sits where. Voices and pictures never pass through it, so a call costs nothing here.
+  private seated(but?: WebSocket) { return this.ctx.getWebSockets().flatMap((ws) => { const a = ws !== but && ws.readyState === 1 ? (ws.deserializeAttachment() as Sock | null) : null; return a?.call ? [{ ws, a: a as Sock & { call: Seated } }] : []; }); }
+  private sit(ws: WebSocket, a: Sock, m: any) {
+    if (m.room === null) { if (a.call) { this.rise(ws, a, true); this.tellCalls(); } return; }
+    if (typeof m.room !== "string" || typeof m.leg !== "string" || !/^[A-Za-z0-9_-]{4,40}$/.test(m.leg)) return;
+    const r = this.db.get("room", m.room), f = typeof m.f === "string" ? m.f.replace(/[^mdsch]/g, "").slice(0, 8) : "";
+    if (!r || r.archivedAt || !this.db.visible("room", r, a.u)) return ws.send(JSON.stringify({ t: "no", room: m.room, why: "gone" }));
+    if (a.call?.room === r.id && a.call.leg === m.leg) {
+      if (a.call.f === f) return;
+      ws.serializeAttachment({ ...a, call: { ...a.call, f } } satisfies Sock);
+      return this.tellCalls();
+    }
+    let past: string[] = [], at = 0, by = "", since = Date.now();
+    for (const x of this.seated()) {
+      if (x.a.u !== a.u) continue;
+      // One person sits in one place. The same leg is only the same app on a new line.
+      if (x.a.call.leg === m.leg) { ({ past, at, by, since } = x.a.call); x.ws.serializeAttachment({ ...x.a, call: null } satisfies Sock); continue; }
+      const same = x.a.call.room === r.id && this.seated().filter((y) => y.a.call.room === r.id).length === 1;
+      if (same) ({ past, at, by } = x.a.call);
+      this.rise(x.ws, x.a, true, same);
+      if (x.ws !== ws) try { x.ws.send(JSON.stringify({ t: "moved" })); } catch { /* closing */ }
+    }
+    a = ws.deserializeAttachment() as Sock;
+    const here = this.seated().filter((x) => x.a.call.room === r.id), now = Date.now();
+    if (here.length >= CALL_MOST) { this.tellCalls(); return ws.send(JSON.stringify({ t: "no", room: r.id, why: "full" })); }
+    if (here.length) ({ past, at, by } = here[0].a.call);
+    // After a restart of this server the first one back knows best how long it has been going on.
+    if (!at) { at = Number.isInteger(m.at) && m.at <= now && m.at > now - DAY ? m.at : now; by = typeof m.by === "string" && this.db.get("user", m.by)?.active ? m.by : a.u; }
+    ws.serializeAttachment({ ...a, call: { room: r.id, leg: m.leg, f, at, by, past, since } } satisfies Sock);
+    this.tellCalls();
+  }
+  /** Somebody gets up. The last one out leaves a line in the room. */
+  private rise(ws: WebSocket, a: Sock, meant: boolean, hush = false) {
+    const c = a.call!, here = this.seated(ws).filter((x) => x.a.call.room === c.room);
+    try { ws.serializeAttachment({ ...a, call: null } satisfies Sock); } catch { /* it is closed */ }
+    if (hush) return;
+    for (const x of here) if (!x.a.call.past.includes(a.u)) x.ws.serializeAttachment({ ...x.a, call: { ...x.a.call, past: [...x.a.call.past, a.u].slice(-40) } } satisfies Sock);
+    if (here.length) return;
+    const end = Date.now(), over = () => { if (!this.seated().some((x) => x.a.call.room === c.room)) this.logCall(c, [...new Set([c.by, ...c.past, a.u])], end); };
+    // A line that broke may be back in a moment.
+    if (meant) over(); else setTimeout(over, this.callWait);
+  }
+  private logCall(c: Seated, who: string[], end: number) {
+    const r = this.db.get("room", c.room), by = this.db.get("user", c.by), missed = who.length < 2;
+    if (!r || r.archivedAt || !by?.active || (missed ? r.kind !== "dm" || (r.memberIds?.length ?? 0) < 2 : end - c.at < 5000)) return;
+    this.commit({ user: by }, (x) => logged(x, r, { at: c.at, end, who, missed }));
+  }
+  private tellCalls(to?: WebSocket[]) {
+    const calls = new Map<string, { room: string; at: number; by: string; who: { u: string; leg: string; f: string }[] }>();
+    for (const { ws, a } of this.seated().sort((x, y) => x.a.call.since - y.a.call.since)) {
+      const r = this.db.get("room", a.call.room);
+      if (!r || !this.db.visible("room", r, a.u)) { ws.serializeAttachment({ ...a, call: null } satisfies Sock); try { ws.send(JSON.stringify({ t: "no", room: a.call.room, why: "gone" })); } catch { /* closing */ } continue; }
+      const c = calls.get(r.id) ?? { room: r.id, at: a.call.at, by: a.call.by, who: [] };
+      c.at = Math.min(c.at, a.call.at);
+      c.who.push({ u: a.u, leg: a.call.leg, f: a.call.f });
+      calls.set(r.id, c);
+    }
+    const seen = new Map<string, string>();
+    for (const w of to ?? this.ctx.getWebSockets()) {
+      const b = w.deserializeAttachment() as Sock | null;
+      if (!b || w.readyState !== 1) continue;
+      let msg = seen.get(b.u);
+      if (!msg) seen.set(b.u, (msg = JSON.stringify({ t: "calls", calls: [...calls.values()].filter((c) => this.db.visible("room", this.db.get("room", c.room)!, b.u)) })));
+      try { w.send(msg); } catch { /* closing */ }
+    }
+  }
   private presence(gone?: WebSocket) {
     const socks = this.ctx.getWebSockets().filter((w) => w !== gone && w.readyState === 1);
     const people = new Map<string, { u: string; issues: { id: string; edit: boolean }[] }>();

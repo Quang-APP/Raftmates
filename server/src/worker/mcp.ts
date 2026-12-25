@@ -101,7 +101,7 @@ function whole(c: Look, i: Issue) {
     ...brief(c)(i), url: url(c, i), trashed: i.trashedAt ? true : undefined, created: day(i.createdAt), created_by: who(i.createdBy), started: day(i.startedAt), completed: day(i.completedAt), description: readable(db, d?.doc), description_version: d?.version,
     sub_issues: db.list("issue", `WHERE parentId=? AND trashedAt IS NULL ORDER BY number`, i.id).map(one), relations: rel.map((r) => ({ kind: kind(r), ...one(db.get("issue", r.issueId === i.id ? r.relatedId : r.issueId)) })),
     links: db.list("link", `WHERE issueId=?`, i.id).map((l) => slim({ title: l.title, url: l.url, state: l.state })), documents: db.list("page", `WHERE trashedAt IS NULL AND refs LIKE ?`, `%"${i.id}"%`).map((p) => ({ id: p.id, title: p.title })), files: db.list("file", `WHERE issueId=? AND deletedAt IS NULL AND kind<>'thumb'`, i.id).map((f) => ({ id: f.id, name: f.name, type: f.mime, bytes: f.size })),
-    discussion: db.list("comment", `WHERE issueId=? ORDER BY createdAt`, i.id).map((x) => slim({ id: x.id, reply_to: x.parentId, by: who(x.userId), agent: x.via, at: day(x.createdAt), text: readable(db, x.body) })),
+    discussion: db.list("comment", `WHERE issueId=? ORDER BY createdAt`, i.id).map((x) => slim({ id: x.id, reply_to: x.parentId, by: who(x.userId), agent: x.via, at: day(x.createdAt), settled: x.closedAt ? true : undefined, text: readable(db, x.body) })),
   });
 }
 

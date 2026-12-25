@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 
 use crate::{app::*, dialogs::{Form, Of, confirm, save, wrong}, field::*, icons::Icon, issues::id2, menu::{self, Spot, icon_item}, raft::{Scene, river}, shell::*, theme::*, ui::*, view::Prose};
 
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Tab { Overview, Issues, Docs }
+#[derive(Clone, Copy, PartialEq, Debug, Default, serde::Serialize, serde::Deserialize)]
+pub enum Tab { #[default] Overview, Issues, Docs }
 pub fn status_name(p: ProjectStatus) -> &'static str { match p { ProjectStatus::Planned => t("Planned", "Dự định"), ProjectStatus::Active => t("Active", "Đang chạy"), ProjectStatus::Paused => t("Paused", "Tạm dừng"), ProjectStatus::Done => t("Done", "Xong"), ProjectStatus::Canceled => t("Canceled", "Bỏ") } }
 fn status_color(p: ProjectStatus) -> Hsla { rgb(match p { ProjectStatus::Planned => 0x8b9a97, ProjectStatus::Active => 0xe0900c, ProjectStatus::Paused => 0x6a6ff0, ProjectStatus::Done => 0x1d9a6c, ProjectStatus::Canceled => 0xa3aeac }).into() }
 pub fn health_name(h: Health) -> &'static str { match h { Health::On => t("On track", "Đúng hướng"), Health::Risk => t("At risk", "Có rủi ro"), Health::Off => t("Off track", "Chệch hướng") } }
@@ -71,6 +71,7 @@ fn update_form(be: &mut Be, p: Id, w: &mut Window, cx: &mut Context<Be>) {
 }
 
 impl Be {
+    fn turn_to(&mut self, id: Id, t: Tab) { self.tab = t; self.prefs.tabs.insert(id, t); self.save_prefs(); }
     pub fn projects(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = th();
         let all = query::projects(self.s());
@@ -115,7 +116,7 @@ impl Be {
         let tab = self.tab;
         let docs = query::pages(self.s(), None, Some(id)).iter().map(|p| query::under(self.s(), p.id).len()).sum::<usize>();
         let title = row().min_w_0().gap(px(6.)).child(crate::emoji::icon_of("project", id, &p.icon, 19., 28., self.can(), cx)).child(line(p.name.to_string())).child(div().w(px(70.)).child(meter(s.part(), k, 5.))).child(div().flex_none().text_size(px(12.)).text_color(c.ink3).font_weight(FontWeight::MEDIUM).child(format!("{}%", s.percent())));
-        let tools = row().gap(px(6.)).child(segment("p-tab").child(segment_item("t-plan", tab == Tab::Overview).child(t("Plan", "Kế hoạch")).on_click(cx.listener(|be, _, _, cx| { be.tab = Tab::Overview; be.scroll = ScrollHandle::new(); cx.notify(); }))).child(segment_item("t-issues", tab == Tab::Issues).child("Issue").child(count(s.total)).on_click(cx.listener(|be, _, _, cx| { be.tab = Tab::Issues; be.list = Default::default(); cx.notify(); }))).child(segment_item("t-docs", tab == Tab::Docs).child(t("Documents", "Tài liệu")).when(docs > 0, |d| d.child(count(docs))).on_click(cx.listener(|be, _, _, cx| { be.tab = Tab::Docs; be.scroll = ScrollHandle::new(); cx.notify(); }))))
+        let tools = row().gap(px(6.)).child(segment("p-tab").child(segment_item("t-plan", tab == Tab::Overview).child(t("Plan", "Kế hoạch")).on_click(cx.listener(move |be, _, _, cx| { be.turn_to(id, Tab::Overview); be.scroll = ScrollHandle::new(); cx.notify(); }))).child(segment_item("t-issues", tab == Tab::Issues).relative().child(spot("t-issues")).child("Issue").child(count(s.total)).on_click(cx.listener(move |be, _, _, cx| { be.turn_to(id, Tab::Issues); be.list = Default::default(); cx.notify(); }))).child(segment_item("t-docs", tab == Tab::Docs).child(t("Documents", "Tài liệu")).when(docs > 0, |d| d.child(count(docs))).on_click(cx.listener(move |be, _, _, cx| { be.turn_to(id, Tab::Docs); be.scroll = ScrollHandle::new(); cx.notify(); }))))
             .child(icon_btn("p-chat", Icon::CHATS_CIRCLE, t("Chat about this project", "Chat của project này"), "").child(spot("p-chat")).on_click(cx.listener(move |be, _, w, cx| crate::chat::of_project(be, id, w, cx))))
             .child(icon_btn("fav", if fav { Icon::STAR_FILL } else { Icon::STAR }, if fav { t("Remove from favourites", "Bỏ khỏi yêu thích") } else { t("Add to favourites", "Thêm vào yêu thích") }, "").when(fav, |d| d.text_color(c.gold)).on_click(cx.listener(move |be, _, w, cx| { let s = act::favorite(&be.e.store, FavKind::Project, id); be.quiet(s, w, cx); })))
             .when(self.can(), |d| d.child(icon_btn("more", Icon::DOTS_THREE_BOLD, t("More", "Thêm"), "").child(spot("more")).on_click(cx.listener(move |be, _, w, cx| project_menu(be, id, w, cx)))));

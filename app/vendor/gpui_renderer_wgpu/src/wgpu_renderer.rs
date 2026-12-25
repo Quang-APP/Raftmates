@@ -100,6 +100,20 @@ impl From<Bounds<ScaledPixels>> for PodBounds {
 struct SurfaceParams {
     bounds: PodBounds,
     content_mask: PodBounds,
+    // Local patch (Raftmates)
+    corner_radii: [f32; 4],
+    size: [f32; 2],
+    opacity: f32,
+    mirror: f32,
+}
+
+/// Local patch (Raftmates): the textures of one film, kept from picture to picture.
+struct FilmTextures {
+    size: (u32, u32),
+    serial: u64,
+    used: bool,
+    luma: wgpu::Texture,
+    chroma: wgpu::Texture,
 }
 
 #[repr(C)]
@@ -150,7 +164,6 @@ struct WgpuPipelines {
     mono_sprites: wgpu::RenderPipeline,
     subpixel_sprites: Option<wgpu::RenderPipeline>,
     poly_sprites: wgpu::RenderPipeline,
-    #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
@@ -223,6 +236,8 @@ struct WgpuResources {
     globals_buffer: wgpu::Buffer,
     globals_bind_group: wgpu::BindGroup,
     instance_data: InstanceData,
+    /// Local patch (Raftmates)
+    films: FxHashMap<u64, FilmTextures>,
 }
 
 struct CachedTextureBindGroup {
@@ -1412,6 +1427,7 @@ impl WgpuRendererCore {
                 globals_buffer,
                 globals_bind_group,
                 instance_data,
+                films: FxHashMap::default(),
             },
             atlas,
             gamma_offset,
@@ -1537,6 +1553,7 @@ impl WgpuRendererCore {
             bytemuck::bytes_of(&globals),
         );
         self.prepare_texture_bind_groups(scene);
+        let film_bind_groups = self.prepare_films(scene);
         self.ensure_depth_texture(size);
         let depth_view = &self
             .depth_texture
@@ -1695,9 +1712,14 @@ impl WgpuRendererCore {
                             &mut pass,
                         )?;
                     }
-                    // Surfaces are macOS-only for video playback and are not
-                    // implemented by the WGPU renderer.
-                    PrimitiveBatch::Surfaces(_surfaces) => {}
+                    // Local patch (Raftmates)
+                    PrimitiveBatch::Surfaces(range) => {
+                        pass.set_pipeline(&self.resources().pipelines.surfaces);
+                        for bind_group in film_bind_groups[range].iter().flatten() {
+                            pass.set_bind_group(1, bind_group, &[]);
+                            pass.draw(0..4, 0..1);
+                        }
+                    }
                     // Native views are only composited by the Metal renderer.
                     PrimitiveBatch::NativeViews(_) => {}
                 }
@@ -1711,6 +1733,93 @@ impl WgpuRendererCore {
             .queue
             .submit(std::iter::once(encoder.finish()));
         Ok(())
+    }
+
+    /// Local patch (Raftmates): brings new pictures to the card and lets go of films that are no longer shown.
+    fn prepare_films(&mut self, scene: &Scene) -> Vec<Option<wgpu::BindGroup>> {
+        if scene.surfaces.is_empty() && self.resources().films.is_empty() {
+            return Vec::new();
+        }
+        let max = self.max_texture_size;
+        let WgpuResources { device, queue, films, bind_group_layouts, atlas_sampler, .. } = self.resources_mut();
+        for film in films.values_mut() {
+            film.used = false;
+        }
+        let groups = scene
+            .surfaces
+            .iter()
+            .map(|surface| {
+                let film = &surface.film;
+                let (serial, picture) = film.reel.now()?;
+                let (width, height) = picture.size();
+                let (width, height) = (width.clamp(2, max) & !1, height.clamp(2, max) & !1);
+                let make = |format, width, height| {
+                    device.create_texture(&wgpu::TextureDescriptor {
+                        label: Some("film"),
+                        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    })
+                };
+                if films.get(&film.key).is_none_or(|textures| textures.size != (width, height)) {
+                    films.insert(film.key, FilmTextures {
+                        size: (width, height),
+                        serial: u64::MAX,
+                        used: true,
+                        luma: make(wgpu::TextureFormat::R8Unorm, width, height),
+                        chroma: make(wgpu::TextureFormat::Rg8Unorm, width / 2, height / 2),
+                    });
+                }
+                let textures = films.get_mut(&film.key).unwrap();
+                textures.used = true;
+                let (stride, whole) = (picture.size().0, picture.size().0 as usize * picture.size().1 as usize);
+                if textures.serial != serial && picture.luma().len() >= whole && picture.chroma().len() >= whole / 2 {
+                    textures.serial = serial;
+                    for (texture, data, height) in [(&textures.luma, picture.luma(), height), (&textures.chroma, picture.chroma(), height / 2)] {
+                        queue.write_texture(
+                            texture.as_image_copy(),
+                            data,
+                            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: None },
+                            wgpu::Extent3d { width: texture.width(), height, depth_or_array_layers: 1 },
+                        );
+                    }
+                }
+                let radii = &film.corner_radii;
+                let locals = SurfaceParams {
+                    bounds: surface.bounds.into(),
+                    content_mask: surface.content_mask.bounds.into(),
+                    corner_radii: [radii.top_left.0, radii.top_right.0, radii.bottom_right.0, radii.bottom_left.0],
+                    size: [width as f32, height as f32],
+                    opacity: film.opacity,
+                    mirror: film.mirror as u32 as f32,
+                };
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("film_locals"),
+                    size: std::mem::size_of::<SurfaceParams>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&locals));
+                let (luma, chroma) = (textures.luma.create_view(&Default::default()), textures.chroma.create_view(&Default::default()));
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("film"),
+                    layout: &bind_group_layouts.surfaces,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: buffer.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&luma) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&chroma) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(atlas_sampler) },
+                    ],
+                }))
+            })
+            .collect();
+        films.retain(|_, film| film.used);
+        groups
     }
 
     fn ensure_depth_texture(&mut self, size: Size<DevicePixels>) {

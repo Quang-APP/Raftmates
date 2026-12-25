@@ -21,6 +21,7 @@ pub enum Dialog {
     Landed { done: usize, total: usize },
     Import(crate::settings::Import),
     Emoji(crate::emoji::Adding),
+    Share(crate::calls::Sharing),
     Poll(crate::chat::Asking),
 }
 pub type Send = Rc<dyn Fn(&mut Be, Map<String, Value>, &mut Window, &mut Context<Be>)>;
@@ -93,6 +94,7 @@ pub const KEYS: &[(&str, &str, &[(&str, &str, &str)])] = &[
     ("On an issue", "Với một issue", &[("S", "Status", "Trạng thái"), ("P", "Priority", "Độ ưu tiên"), ("A", "Assignee", "Người làm"), ("I", "Take it", "Nhận việc"), ("L", "Labels", "Nhãn"), ("D", "Due date", "Hạn"), ("⇧ P", "Project", "Project"), ("⇧ C", "Cycle", "Cycle"), ("⇧ E", "Estimate", "Ước lượng"), ("E", "Edit the text", "Sửa mô tả"), ("R", "Comment", "Bình luận"), ("⇧ S", "Sub-issue", "Việc con"), ("Del", "To the trash", "Vào thùng rác")]),
     ("While writing", "Khi viết", &[("@", "Mention someone", "Nhắc ai đó"), ("#", "Link an issue or a document", "Gắn issue hoặc tài liệu"), ("/", "Insert a block", "Chèn khối"), (": s m i", "Emoji", "Emoji"), ("Ctrl B", "Bold", "Đậm"), ("Ctrl I", "Italic", "Nghiêng"), ("Ctrl E", "Code", "Mã"), ("Ctrl U", "Link", "Link"), ("Ctrl V", "Paste a picture", "Dán ảnh"), ("Ctrl ↵", "Send or save", "Gửi hoặc lưu")]),
     ("In the chat", "Trong chat", &[("↵", "Send", "Gửi"), ("⇧ ↵", "New line", "Xuống dòng"), ("↑", "Edit my last message", "Sửa tin cuối của mình"), ("Alt ↓", "Next room", "Nhóm kế tiếp"), ("Alt ⇧ ↓", "Next room with news", "Nhóm có tin mới"), ("Ctrl F", "Search in the room", "Tìm trong nhóm"), ("PgUp", "Older messages", "Tin cũ hơn"), ("Esc", "Out of the field, then out", "Rời ô viết, rồi ra ngoài"), ("P", "New poll, outside the field", "Tạo bình chọn, khi đã rời ô viết")]),
+    ("In a call", "Trong cuộc gọi", &[("Ctrl ⇧ M", "Microphone on or off", "Bật tắt mic"), ("Ctrl ⇧ D", "Sound on or off", "Bật tắt loa"), ("Ctrl ⇧ V", "Camera", "Camera"), ("Ctrl ⇧ S", "Share the screen", "Share màn hình"), ("Ctrl ⇧ H", "Raise a hand", "Giơ tay"), ("F11", "Fill the screen", "Toàn màn hình"), ("Ctrl ⇧ E", "Leave", "Rời cuộc gọi")]),
     ("On a canvas", "Trên canvas", &[("N", "Sticky note", "Ghi chú"), ("T", "Text", "Chữ"), ("R O D", "Box, oval, diamond", "Hộp, bầu dục, thoi"), ("A L", "Arrow, line", "Mũi tên, đường thẳng"), ("P M", "Pen, highlighter", "Bút, bút dạ quang"), ("E", "Eraser", "Tẩy"), ("F", "Frame", "Khung"), ("I", "Card of an issue", "Thẻ issue"), ("V H", "Choose, push", "Chọn, kéo canvas"), ("⇥", "The next one, tied to it", "Thêm vật kế tiếp, nối sẵn")]),
     ("Around a canvas", "Xem và sắp canvas", &[("1", "Show everything", "Xem toàn bộ"), ("0", "Real size", "Cỡ thật"), ("2", "Show what is chosen", "Xem phần đang chọn"), ("+ -", "Larger, smaller", "Phóng to, thu nhỏ"), ("↵", "Write on it", "Viết lên vật"), ("Ctrl D", "Duplicate", "Nhân đôi"), ("Ctrl G", "Group", "Nhóm lại"), ("Ctrl L", "Lock", "Khóa"), ("Ctrl ]", "To the front", "Lên trên cùng"), ("Ctrl [", "To the back", "Xuống dưới cùng")]),
 ];
@@ -106,6 +108,7 @@ pub fn key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> boo
         (Some(Dialog::Emoji(_)), "ctrl-v") => if let Some(c) = cx.read_from_clipboard() { let l = media::from_clipboard(&c); crate::emoji::take(be, l, w, cx); },
         (_, "escape") => be.close_dialog(w, cx),
         (Some(Dialog::Poll(_)), "enter" | "ctrl-enter") => crate::chat::send_poll(be, w, cx),
+        (Some(Dialog::Share(_)), "enter") => crate::stage::share_now(be, w, cx),
         (Some(Dialog::Confirm { act, .. }), "enter") => { let a = act.clone(); be.close_dialog(w, cx); a(be, w, cx); }
         (Some(Dialog::Form(_)), "enter" | "ctrl-enter") => submit(be, w, cx),
         (Some(Dialog::Picture { list, at, zoom }), "right" | "left" | "down" | "up") => { let n = list.len(); *at = if name == "right" || name == "down" { (*at + 1) % n } else { (*at + n - 1) % n }; *zoom = false; cx.notify(); }
@@ -116,9 +119,9 @@ pub fn key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> boo
     true
 }
 impl Be {
-    fn head(&self, s: &str, cx: &mut Context<Self>) -> Div { row().flex_none().px(px(20.)).pt(px(17.)).pb(px(8.)).child(div().flex_1().min_w_0().font_family(SHOW).font_weight(FontWeight::BOLD).text_size(px(16.)).line_height(px(23.)).child(s.to_string())).child(icon_btn("dlg-x", Icon::X, t("Close", "Đóng"), "Esc").on_click(cx.listener(|be, _, w, cx| be.close_dialog(w, cx)))) }
-    fn foot(&self) -> Div { row().flex_none().justify_end().gap(px(8.)).px(px(20.)).py(px(15.)) }
-    fn no(&self, l: &'static str, cx: &mut Context<Self>) -> Stateful<Div> { btn("dlg-no", Look::Quiet).child(l).on_click(cx.listener(|be, _, w, cx| be.close_dialog(w, cx))) }
+    pub fn head(&self, s: &str, cx: &mut Context<Self>) -> Div { row().flex_none().px(px(20.)).pt(px(17.)).pb(px(8.)).child(div().flex_1().min_w_0().font_family(SHOW).font_weight(FontWeight::BOLD).text_size(px(16.)).line_height(px(23.)).child(s.to_string())).child(icon_btn("dlg-x", Icon::X, t("Close", "Đóng"), "Esc").on_click(cx.listener(|be, _, w, cx| be.close_dialog(w, cx)))) }
+    pub fn foot(&self) -> Div { row().flex_none().justify_end().gap(px(8.)).px(px(20.)).py(px(15.)) }
+    pub fn no(&self, l: &'static str, cx: &mut Context<Self>) -> Stateful<Div> { btn("dlg-no", Look::Quiet).child(l).on_click(cx.listener(|be, _, w, cx| be.close_dialog(w, cx))) }
     pub fn dialog_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let c = th();
         let d = self.dialog.as_ref()?;
@@ -129,6 +132,7 @@ impl Be {
                 for (en, vi, l) in KEYS { let mut k = col().w(px(330.)).gap(px(2.)).child(div().pb(px(5.)).pt(px(8.)).font_weight(FontWeight::SEMIBOLD).child(t(*en, *vi))); for (key, a, b) in *l { k = k.child(row().h(px(26.)).child(div().flex_1().text_color(c.ink2).child(t(*a, *b))).child(if key.starts_with(": s") { keycap(":smile") } else { keys(key) })); } b = b.child(k); }
                 sheet().w(px(740.)).max_h(relative(0.84)).child(self.head(t("Keyboard shortcuts", "Phím tắt"), cx)).child(div().id("keys").flex_1().min_h_0().overflow_y_scroll().child(b))
             }
+            Dialog::Share(s) => self.sharing(s, window, cx),
             Dialog::Confirm { title, words, yes, act } => { let a = act.clone(); sheet().w(px(420.)).child(self.head(title, cx)).child(div().px(px(20.)).text_color(c.ink2).child(words.clone())).child(self.foot().child(self.no(t("Cancel", "Thôi"), cx)).child(btn("dlg-yes", Look::Bad).child(yes.clone()).on_click(cx.listener(move |be, _, w, cx| { be.close_dialog(w, cx); a(be, w, cx); })))) }
             Dialog::Link { title, words, link } => {
                 let (l, l2) = (link.clone(), link.clone());

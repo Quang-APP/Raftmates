@@ -20,6 +20,11 @@ pub enum Phase { /** No session: show the way in. */ Out, /** Signed in, waiting
 pub struct At { pub id: Id, pub edit: bool }
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct Person { pub u: Id, pub issues: Vec<At> }
+/// Who sits in a call, and what they have on: m muted, d hears nothing, s shows the screen, c camera, h hand up.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Sits { pub u: Id, pub leg: String, #[serde(default)] pub f: String }
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct Calling { pub room: Id, pub at: i64, pub by: Id, pub who: Vec<Sits> }
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved { url: String, me: Id, key: Vec<u8> }
 /// Someone else saved the same description first.
@@ -43,6 +48,14 @@ pub enum Notice {
     Unsaid { room: Id, text: String },
     /// A page of a room is here, or could not be read.
     Talk { room: Id, want: Want, ok: bool },
+    /// Somebody sat down in a call, got up, or changed what they have on.
+    Calls,
+    /// Another machine in my call wants to be found.
+    Signal { from: String, d: String },
+    /// Somebody won't come to a call.
+    Nay { room: Id, user: Id },
+    /// I sit in a call somewhere else now, or was not let in: why.
+    Unseated { room: Option<Id>, why: String },
     SignedOut,
     Restored,
     /// The server runs a newer build, so there may be a newer app.
@@ -65,6 +78,9 @@ pub struct Engine {
     pub phase: Phase,
     pub net: Net,
     pub people: Vec<Person>,
+    pub calls: Vec<Calling>,
+    /// My own place in a call: room, leg, what I have on, and when and by whom it was begun as far as I know.
+    seat: Option<(Id, String, String, Option<(i64, Id)>)>,
     /// Issues being read from the server right now.
     pub loading: Vec<Id>,
     /// Parts of rooms being read.
@@ -96,7 +112,7 @@ impl Engine {
     pub fn open(dir: PathBuf) -> (Engine, Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
         let mut e = Engine {
-            store: Store::default(), phase: Phase::Out, net: Net::Connecting, people: vec![], loading: vec![], paging: vec![], http: None, dir, writer: disk::Writer::new(), tx, socket: None, turn: 0, line: 0, tries: 0, sending: false, resend: false,
+            store: Store::default(), phase: Phase::Out, net: Net::Connecting, people: vec![], calls: vec![], seat: None, loading: vec![], paging: vec![], http: None, dir, writer: disk::Writer::new(), tx, socket: None, turn: 0, line: 0, tries: 0, sending: false, resend: false,
             saving: false, build: None, place: (None, false), waiters: vec![], undo: vec![], redo: vec![], alone: false,
         };
         if let Some(s) = disk::load::<Saved>(&e.dir.join("session.json")) && let Some(key) = disk::unseal(&s.key).and_then(|k| String::from_utf8(k).ok()) {
@@ -139,7 +155,7 @@ impl Engine {
         (self.socket, self.http, self.sending, self.resend, self.build, self.tries) = (None, None, false, false, None, 0);
         self.store = self.store.emptied();
         (self.phase, self.net) = (Phase::Out, Net::Connecting);
-        self.people.clear(); self.loading.clear(); self.paging.clear(); self.undo.clear(); self.redo.clear();
+        self.people.clear(); self.calls.clear(); self.seat = None; self.loading.clear(); self.paging.clear(); self.undo.clear(); self.redo.clear();
         for (_, w) in self.waiters.drain(..) { let _ = w.try_send(Err(ApiError::new(401, "signed_out"))); }
         for f in ["session.json", "cache.json", "outbox.json", "drafts.json", "links.json", "files"] { self.writer.remove(self.dir.join(f)); }
     }
@@ -150,7 +166,7 @@ impl Engine {
         (self.socket, self.sending, self.resend) = (None, false, false);
         if let Some(h) = &mut self.http { h.token = None; }
         self.phase = Phase::Out;
-        self.people.clear(); self.loading.clear(); self.paging.clear();
+        self.people.clear(); self.calls.clear(); self.seat = None; self.loading.clear(); self.paging.clear();
         self.writer.remove(self.dir.join("session.json"));
         self.save_now();
         vec![Notice::SignedOut]
@@ -180,7 +196,22 @@ impl Engine {
         self.flush();
     }
     fn backoff(&self, most: u64) -> u64 { let x = (600u64 << self.tries.min(8)).min(most); x * 7 / 10 + date::now() as u64 % (x * 6 / 10).max(1) }
-    fn hello(&self) { if let Some(s) = &self.socket { s.send(json!({"t": "hello", "seq": self.store.cursor}).to_string()); let (i, edit) = self.place; s.send(json!({"t": "at", "issue": i, "edit": edit}).to_string()); } }
+    fn hello(&self) { if let Some(s) = &self.socket { s.send(json!({"t": "hello", "seq": self.store.cursor}).to_string()); let (i, edit) = self.place; s.send(json!({"t": "at", "issue": i, "edit": edit}).to_string()); self.say_seat(); } }
+    fn say_seat(&self) {
+        let (Some(s), Some((room, leg, f, was))) = (&self.socket, &self.seat) else { return };
+        let mut m = json!({"t": "call", "room": room, "leg": leg, "f": f});
+        if let Some((at, by)) = was { m["at"] = json!(at); m["by"] = json!(by); }
+        s.send(m.to_string());
+    }
+    /// Sits down in the call of this room, or tells what I have on now. After a break in the connection this is said again.
+    pub fn sit(&mut self, room: Id, leg: &str, f: &str) {
+        let was = self.seat.take().filter(|s| s.0 == room).and_then(|s| s.3);
+        self.seat = Some((room, leg.into(), f.into(), was));
+        if self.net == Net::Online { self.say_seat(); }
+    }
+    pub fn rise(&mut self) { if self.seat.take().is_some() && let Some(s) = &self.socket { s.send(json!({"t": "call", "room": null}).to_string()); } }
+    pub fn signal(&self, to: &str, d: &str) { if let Some(s) = &self.socket { s.send(json!({"t": "sig", "to": to, "d": d}).to_string()); } }
+    pub fn refuse(&self, room: Id) { if let Some(s) = &self.socket { s.send(json!({"t": "nay", "room": room}).to_string()); } }
     /// Tells the others what I'm looking at.
     pub fn at(&mut self, issue: Option<Id>, edit: bool) {
         if self.place == (issue, edit) { return; }
@@ -238,6 +269,8 @@ impl Engine {
             News::Open => { self.hello(); vec![] }
             News::Closed(code) => {
                 self.socket = None; self.line += 1; self.people.clear();
+                // Those I talk with are still there, only the server isn't.
+                if self.seat.is_none() { self.calls.clear(); }
                 if self.net != Net::Quota { self.net = Net::Connecting; }
                 // 4001: the server ended this session, so ask at once.
                 if code == 4001 || self.tries > 0 { if code == 4001 { self.tries = 0; } self.tries += 1; self.check_later(); } else { self.tries += 1; let l = self.line; self.later(self.backoff(30_000), Event::Retry(l)); }
@@ -268,6 +301,15 @@ impl Engine {
                         self.save();
                     }
                     Some("presence") => self.people = serde_json::from_value(m["people"].clone()).unwrap_or_default(),
+                    Some("calls") => {
+                        self.calls = serde_json::from_value(m["calls"].clone()).unwrap_or_default();
+                        if let Some(s) = &mut self.seat && let Some(c) = self.calls.iter().find(|c| c.room == s.0) { s.3 = Some((c.at, c.by)); }
+                        out.push(Notice::Calls);
+                    }
+                    Some("sig") => if let (Some(from), Some(d)) = (m["from"].as_str(), m["d"].as_str()) { out.push(Notice::Signal { from: from.into(), d: d.into() }); },
+                    Some("nay") => if let (Some(room), Some(user)) = (m["room"].as_str().and_then(Id::parse), m["u"].as_str().and_then(Id::parse)) { out.push(Notice::Nay { room, user }); },
+                    Some("moved") => { self.seat = None; out.push(Notice::Unseated { room: None, why: "moved".into() }); }
+                    Some("no") => { let room = m["room"].as_str().and_then(Id::parse); if self.seat.as_ref().is_some_and(|s| Some(s.0) == room) { self.seat = None; out.push(Notice::Unseated { room, why: m["why"].as_str().unwrap_or("").into() }); } }
                     Some("read") => if let (Some(user), Some(room), Some(n)) = (m["u"].as_str().and_then(Id::parse), m["room"].as_str().and_then(Id::parse), m["n"].as_i64()) { self.store.read_by(room, user, n); },
                     Some("cur") => if let (Some(user), Some(page), Some(x), Some(y)) = (m["u"].as_str().and_then(Id::parse), m["page"].as_str().and_then(Id::parse), m["x"].as_f64(), m["y"].as_f64()) { out.push(Notice::Points { page, user, x: x as f32, y: y as f32 }); },
                     Some("resync") => { if m["restored"].as_bool().unwrap_or(false) { out.push(Notice::Restored); } self.resync(); }

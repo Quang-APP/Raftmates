@@ -3403,6 +3403,15 @@ impl Window {
         }
     }
 
+    /// Local patch (Raftmates): a film has a new picture. The last scene is presented again with it, and no view is drawn.
+    pub fn show_films(&self) {
+        if !self.rendered_frame.scene.surfaces.is_empty() {
+            self.needs_present.set(true);
+            self.platform_window.schedule_frame();
+            self.invalidator.wake_platform();
+        }
+    }
+
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
         let elapsed = cx.background_executor().now() - cx.synced_animation_epoch;
         self.rendered_frame.scene.advance_animations(elapsed);
@@ -6069,6 +6078,29 @@ impl Window {
             bounds,
             content_mask,
             image_buffer,
+        });
+    }
+
+    /// Local patch (Raftmates): paints a film. Films with the same `key` share their textures. What the content mask leaves of it has the round corners.
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+    pub fn paint_film(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        corner_radii: Corners<Pixels>,
+        key: u64,
+        reel: std::sync::Arc<dyn crate::Reel>,
+        mirror: bool,
+    ) {
+        self.invalidator.debug_assert_paint();
+        let opacity = self.element_opacity();
+        let corner_radii = corner_radii.scale(self.scale_factor());
+        let bounds = self.snap_bounds(bounds);
+        let content_mask = self.snapped_content_mask();
+        self.next_frame.scene.insert_primitive(crate::PaintSurface {
+            order: 0,
+            bounds,
+            content_mask,
+            film: crate::Film { key, reel, corner_radii, opacity, mirror },
         });
     }
 

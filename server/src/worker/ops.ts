@@ -601,7 +601,9 @@ export const OPS: Record<string, Op> = {
     const i = need(c, "issue", a.issueId);
     fresh(c, "comment", a.id);
     if (a.parentId) { const p = need(c, "comment", a.parentId); if (p.issueId !== i.id) throw new Err(400, "bad_parent"); a.parentId = p.parentId ?? p.id; }
-    c.db.put("comment", { id: a.id, issueId: i.id, userId: c.user!.id, parentId: a.parentId, body: a.body, createdAt: c.now, editedAt: null, reactions: {}, via: c.via ?? null });
+    c.db.put("comment", { id: a.id, issueId: i.id, userId: c.user!.id, parentId: a.parentId, body: a.body, createdAt: c.now, editedAt: null, reactions: {}, via: c.via ?? null, closedAt: null, closedBy: null });
+    // An answer opens a settled talk again.
+    if (a.parentId) { const p = need(c, "comment", a.parentId); if (p.closedAt) c.db.patch("comment", p, { closedAt: null, closedBy: null }); }
     c.db.patch("issue", i, { commentCount: i.commentCount + 1, updatedAt: c.now });
     claimFiles(c, i.id, a.body);
     setSearch(c.db, "c:" + a.id, i.id, docText(a.body));
@@ -628,6 +630,11 @@ export const OPS: Record<string, Op> = {
     for (const k of [x, ...kids]) { c.db.del("comment", k); setSearch(c.db, "c:" + k.id, x.issueId, null); }
     const i = c.db.get("issue", x.issueId);
     if (i) c.db.patch("issue", i, { commentCount: Math.max(0, i.commentCount - 1 - kids.length) });
+  }),
+  "comment.close": op("viewer", obj({ id, on: z.boolean() }), (c, a) => {
+    const x = need(c, "comment", a.id);
+    if (x.parentId) throw new Err(400, "bad_parent", "Only a whole talk can be settled");
+    if (a.on !== !!x.closedAt) c.db.patch("comment", x, a.on ? { closedAt: c.now, closedBy: c.user!.id } : { closedAt: null, closedBy: null });
   }),
   "comment.react": op("viewer", obj({ id, emoji: z.string().max(40), on: z.boolean() }), (c, a) => { const x = need(c, "comment", a.id); c.db.patch("comment", x, { reactions: react(c, x.reactions, a.emoji, a.on) }); }),
   "issue.react": op("viewer", obj({ id, emoji: z.string().max(40), on: z.boolean() }), (c, a) => { const x = need(c, "issue", a.id); c.db.patch("issue", x, { reactions: react(c, x.reactions, a.emoji, a.on) }); }),

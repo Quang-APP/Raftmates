@@ -12,7 +12,7 @@ use crate::{auth::Door, create::Draft, dialogs::Dialog, field::*, issue::Page, i
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 pub enum Route { Home, Inbox, All, View(Id), Trash, Cycles, Cycle(Id), Projects, Project(Id), Issue(Id), Docs, Page(Id), Chat, Room(Id), Settings(Tab) }
 #[derive(Clone, Copy, PartialEq, Debug, Serialize, Deserialize)]
-pub enum Tab { Me, App, People, Labels, Emoji, Steps, Templates, Group, Agents, Tools, Storage, Backup }
+pub enum Tab { Me, App, Voice, People, Labels, Emoji, Steps, Templates, Group, Agents, Tools, Storage, Backup }
 
 #[derive(Serialize, Deserialize, Default, Clone)]
 #[serde(default)]
@@ -38,6 +38,15 @@ pub struct Prefs {
     pub size: Option<(f32, f32, f32, f32, bool)>,
     pub lists: BTreeMap<String, ViewConfig>,
     pub shut: HashSet<String>,
+    /// The tab each project was left on.
+    pub tabs: BTreeMap<Id, crate::projects::Tab>,
+    /// What of an issue's activity is shown: 0 all, 1 comments, 2 changes. And whether the newest stands on top.
+    pub story: u8,
+    pub story_new: bool,
+    /// Talks I folded (true) or opened (false) myself.
+    pub talks: BTreeMap<Id, bool>,
+    /// When I last looked at an issue, so that what came since can be marked.
+    pub visits: BTreeMap<Id, i64>,
     pub recent: Vec<Id>,
     pub draft: Option<Value>,
     pub texts: BTreeMap<String, String>,
@@ -52,16 +61,20 @@ pub struct Prefs {
     pub links: u8,
     /// How the next things on a canvas will look.
     pub draw: crate::board::Style,
+    pub voice: crate::calls::Voice,
 }
-pub struct Toast { pub id: u64, pub text: String, pub bad: bool, pub undo: bool, pub born: Instant, pub open: Option<Id> }
+/// A place I was at, as I left it: the tab, how far I had scrolled, what was selected.
+struct Stop { route: Route, tab: crate::projects::Tab, scroll: ScrollHandle, list: ListState }
+pub struct Toast { pub id: u64, pub text: String, pub bad: bool, pub undo: bool, pub born: Instant, pub open: Option<Id>, /// The comment it is about.
+    pub at: Option<Id> }
 
 pub struct Be {
     pub e: Engine,
     pub prefs: Prefs,
     pub focus: FocusHandle,
     pub route: Route,
-    back: Vec<Route>,
-    ahead: Vec<Route>,
+    back: Vec<Stop>,
+    ahead: Vec<Stop>,
     pub menus: Vec<Menu>,
     pub picker: Option<crate::emoji::Picker>,
     pub cards: link::Cards,
@@ -83,6 +96,9 @@ pub struct Be {
     pub side_scroll: ScrollHandle,
     pub raft: Entity<Raft>,
     pub fx: Entity<Fx>,
+    pub calls: crate::calls::Calls,
+    /// What the mouse pulls along: a slider.
+    pub pull: Option<crate::stage::Pull>,
     /// The first of two keys, like `g`.
     pub lead: Option<(String, Instant)>,
     pub down_since: Option<Instant>,
@@ -115,7 +131,7 @@ impl Be {
         let cards = link::Cards::load(e.dir());
         let mut be = Be {
             e, prefs, focus: cx.focus_handle(), route: Route::Home, back: vec![], ahead: vec![], menus: vec![], picker: None, cards, dialog: None, draft: None, toasts: vec![], list: ListState::default(), page: None, paper: None, talk: None, door: None, settings: Settings::default(), media: Media::default(), inbox_all: false,
-            kept: HashSet::new(), scroll: ScrollHandle::new(), side_scroll: ScrollHandle::new(), raft, fx, lead: None, down_since: None, newer: None, got: None, wait: None, text_cursor: None, toast_n: 0, drop_over: false, closing: false, landed: true, replay: false, ghost: None, tab: crate::projects::Tab::Overview, notes_new: HashSet::new(), named: 0,
+            kept: HashSet::new(), scroll: ScrollHandle::new(), side_scroll: ScrollHandle::new(), raft, fx, calls: crate::calls::Calls::new(cx), pull: None, lead: None, down_since: None, newer: None, got: None, wait: None, text_cursor: None, toast_n: 0, drop_over: false, closing: false, landed: true, replay: false, ghost: None, tab: crate::projects::Tab::Overview, notes_new: HashSet::new(), named: 0,
         };
         be.e.start();
         window.focus(&be.focus, cx);
@@ -142,6 +158,10 @@ impl Be {
                 Notice::Points { page, user, x, y } => crate::board::hear(self, page, user, x, y, cx),
                 Notice::Unsaid { room, text } => crate::chat::unsaid(self, room, text, cx),
                 Notice::Talk { room, want, ok } => crate::chat::hear(self, room, want, ok, window, cx),
+                Notice::Calls => crate::calls::changed(self, window, cx),
+                Notice::Signal { from, d } => if let Some(n) = &self.calls.now { n.line.signal(from, d); },
+                Notice::Nay { room, user } => crate::calls::refused(self, room, user, cx),
+                Notice::Unseated { room, why } => crate::calls::unseated(self, room, &why, cx),
                 Notice::NewBuild => self.look_for_newer(cx),
             }
         }
@@ -155,7 +175,7 @@ impl Be {
     /// After signing in or out.
     pub fn settle(&mut self, was: Phase, window: &mut Window, cx: &mut Context<Self>) {
         match (was, self.e.phase) {
-            (a, Phase::Out) if a != Phase::Out => { self.cards.clear(); self.close_all(window, cx); (self.route, self.page, self.paper, self.talk) = (Route::Home, None, None, None); self.back.clear(); self.ahead.clear(); let u = self.prefs.server.clone(); self.door = Some(Door::sign_in(&u, window, cx)); self.tell_raft(cx); }
+            (a, Phase::Out) if a != Phase::Out => { crate::calls::leave(self, true, cx); crate::calls::quiet_ring(self); self.cards.clear(); self.close_all(window, cx); (self.route, self.page, self.paper, self.talk) = (Route::Home, None, None, None); self.back.clear(); self.ahead.clear(); let u = self.prefs.server.clone(); self.door = Some(Door::sign_in(&u, window, cx)); self.tell_raft(cx); }
             (a, Phase::Ready) if a != Phase::Ready => { self.door = None; self.tell_raft(cx); }
             _ => {}
         }
@@ -181,7 +201,7 @@ impl Be {
                 let title = self.s().issues.get(&n.issue_id).map(|i| i.title.to_string()).or_else(|| self.s().pages.get(&n.issue_id).map(|p| act::page_name(&p.title))).unwrap_or_default();
                 let head = who.map_or(text.clone(), |w| format!("{w} {text}"));
                 self.sound(if matches!(n.kind, NoteKind::Assigned | NoteKind::Mention | NoteKind::Due) { When::Mine } else { When::News });
-                if here { self.toast_open(format!("{head}: {}", text::truncate(&title, 60)), n.issue_id, cx); }
+                if here { self.toast_open(format!("{head}: {}", text::truncate(&title, 60)), n.issue_id, cx); let at = crate::home::note_at(&n); if let Some(x) = self.toasts.last_mut() { x.at = at; } }
                 else if !self.prefs.quiet { self.tell_system(n.issue_id, head, title, window, cx); }
             }
         }
@@ -206,8 +226,8 @@ impl Be {
     // ---- saying things
     pub fn say(&mut self, s: impl Into<String>, cx: &mut Context<Self>) { self.toast(s.into(), false, false, cx); }
     pub fn bad(&mut self, s: impl Into<String>, cx: &mut Context<Self>) { self.toast(s.into(), true, false, cx); }
-    pub fn toast(&mut self, text: String, bad: bool, undo: bool, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad, undo, born: Instant::now(), open: None }, cx); }
-    pub fn toast_open(&mut self, text: String, open: Id, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad: false, undo: false, born: Instant::now(), open: Some(open) }, cx); }
+    pub fn toast(&mut self, text: String, bad: bool, undo: bool, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad, undo, born: Instant::now(), open: None, at: None }, cx); }
+    pub fn toast_open(&mut self, text: String, open: Id, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad: false, undo: false, born: Instant::now(), open: Some(open), at: None }, cx); }
     fn push_toast(&mut self, mut x: Toast, cx: &mut Context<Self>) {
         self.toasts.retain(|y| y.text != x.text && !(x.undo && y.undo) && !(x.open.is_some() && y.open == x.open));
         self.toast_n += 1;
@@ -266,12 +286,12 @@ impl Be {
         self.ahead.clear();
         self.arrive(window, cx);
     }
-    fn leave(&mut self, to: &Route, window: &mut Window, cx: &mut Context<Self>) -> Route {
+    fn leave(&mut self, to: &Route, window: &mut Window, cx: &mut Context<Self>) -> Stop {
         if let Some(p) = self.page.take() { p.leave(self, window, cx); }
         if let Some(p) = self.paper.take() { p.leave(self, window, cx); }
         if let Some(p) = self.talk.take() { p.leave(self, window, cx); }
         self.kept.clear();
-        std::mem::replace(&mut self.route, to.clone())
+        Stop { route: std::mem::replace(&mut self.route, to.clone()), tab: self.tab, scroll: std::mem::take(&mut self.scroll), list: std::mem::take(&mut self.list) }
     }
     fn arrive(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.scroll = ScrollHandle::new();
@@ -310,11 +330,20 @@ impl Be {
             _ => self.e.at(None, false),
         }
         if let Route::Settings(tab) = self.route { crate::settings::open(self, tab, window, cx); }
-        if !matches!(self.route, Route::Project(_)) { self.tab = crate::projects::Tab::Overview; }
+        self.tab = match self.route { Route::Project(id) => self.prefs.tabs.get(&id).copied().unwrap_or_default(), _ => Default::default() };
         cx.notify();
     }
-    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) { if let Some(r) = self.back.pop() { let old = self.leave(&r, window, cx); self.ahead.push(old); self.arrive(window, cx); } }
-    pub fn go_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) { if let Some(r) = self.ahead.pop() { let old = self.leave(&r, window, cx); self.back.push(old); self.arrive(window, cx); } }
+    /// Going back finds a place as it was left. A text starts at its top again only when it was opened anew.
+    fn resume(&mut self, x: Stop) {
+        if matches!(self.route, Route::Room(_) | Route::Settings(_)) { return; }
+        self.tab = x.tab;
+        if self.page.is_none() && self.paper.is_none() { self.scroll = x.scroll; } else { self.scroll.set_offset(x.scroll.offset()); }
+        self.list = x.list;
+        self.list.sel.clear();
+        self.list.moving.clear();
+    }
+    pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) { if let Some(x) = self.back.pop() { let old = self.leave(&x.route, window, cx); self.ahead.push(old); self.arrive(window, cx); self.resume(x); } }
+    pub fn go_ahead(&mut self, window: &mut Window, cx: &mut Context<Self>) { if let Some(x) = self.ahead.pop() { let old = self.leave(&x.route, window, cx); self.back.push(old); self.arrive(window, cx); self.resume(x); } }
     pub fn can_go(&self) -> (bool, bool) { (!self.back.is_empty(), !self.ahead.is_empty()) }
     pub fn open_key(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let n = key.rsplit('-').next().and_then(|n| n.parse::<i64>().ok());
@@ -350,7 +379,7 @@ impl Be {
 
     // ---- what lies over the page
     /// Where the keys go when nothing else has them: in a room to the message being written.
-    pub fn rests(&self, cx: &App) -> FocusHandle { self.talk.as_ref().filter(|t| crate::chat::may_write(self, t.room)).map_or(self.focus.clone(), |t| t.say.read(cx).focus.clone()) }
+    pub fn rests(&self, cx: &App) -> FocusHandle { self.talk.as_ref().filter(|t| crate::chat::may_write(self, t.room) && self.calls.now.as_ref().is_none_or(|n| n.room != t.room || n.view == crate::calls::View::Half)).map_or(self.focus.clone(), |t| t.say.read(cx).focus.clone()) }
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) { self.menus.clear(); self.picker = None; self.dialog = None; self.draft = None; window.focus(&self.focus, cx); cx.notify(); }
     pub fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(m) = self.menus.first() else { return };
@@ -402,6 +431,8 @@ impl Be {
         if self.picker.is_some() { if name == "escape" { crate::emoji::shut(self, window, cx); cx.stop_propagation(); } return; }
         if !self.menus.is_empty() { if crate::menu::key(self, &name, window, cx) { cx.stop_propagation(); } return; }
         if self.dialog.is_some() { if crate::dialogs::key(self, &name, window, cx) { cx.stop_propagation(); } return; }
+        crate::calls::spoken_key(self, &name, true);
+        if crate::calls::key(self, &name, window, cx) { return cx.stop_propagation(); }
         // These work everywhere, also while typing.
         let done = match name.as_str() {
             "ctrl-k" => { crate::menu::palette(self, window, cx); true }
@@ -451,6 +482,8 @@ impl Be {
         if let Some(p) = self.paper.take() { p.leave(self, window, cx); }
         if let Some(p) = self.talk.take() { p.leave(self, window, cx); }
         crate::create::keep(self, cx);
+        // The goodbye needs a moment to get out.
+        if self.calls.now.is_some() { crate::calls::leave(self, true, cx); std::thread::sleep(Duration::from_millis(60)); }
         let b = window.window_bounds();
         let r = b.get_bounds();
         self.prefs.size = Some((r.origin.x.into(), r.origin.y.into(), r.size.width.into(), r.size.height.into(), matches!(b, WindowBounds::Maximized(_))));
@@ -469,6 +502,7 @@ impl Focusable for Be { fn focus_handle(&self, _: &App) -> FocusHandle { self.fo
 impl Render for Be {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         next_frame();
+        if std::mem::take(&mut self.calls.unfold) && window.is_fullscreen() { window.toggle_fullscreen(); }
         crate::emoji::learn(self.s());
         let c = th();
         let body = match self.e.phase {
@@ -480,12 +514,13 @@ impl Render for Be {
         crate::links::pump(self, cx);
         div().id("be").key_context("Be").track_focus(&self.focus).size_full().relative().flex().bg(c.bg).text_color(c.ink).font_family(SANS).text_size(px(13.5)).line_height(px(20.))
             .capture_key_down(|_, _, _| { typing(); })
-            .on_key_down(cx.listener(Self::key)).on_key_up(cx.listener(|be, e, _, cx| crate::board::lifted(be, e, cx)))
+            .on_key_down(cx.listener(Self::key)).on_key_up(cx.listener(|be, e: &KeyUpEvent, _, cx| { crate::calls::spoken_key(be, &e.keystroke.key, false); crate::board::lifted(be, e, cx) }))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|be, _, w, cx| be.go_back(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|be, _, w, cx| be.go_ahead(w, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|be, _, w, cx| { let f = be.rests(cx); if be.menus.is_empty() && be.dialog.is_none() && be.draft.is_none() { w.focus(&f, cx); } }))
             .child(body)
-            .when(self.e.phase == Phase::Ready, |d| d.children(self.draft_layer(window, cx)).children(self.dialog_layer(window, cx)).children(self.menu_layer(window, cx)).children(self.picker_layer(window, cx)))
+            .when(self.e.phase == Phase::Ready, |d| d.children(self.draft_layer(window, cx)).children(self.dialog_layer(window, cx)).children(self.menu_layer(window, cx)).children(self.call_layer(window, cx)).children(self.picker_layer(window, cx)))
+            .when(self.pull.is_some(), |d| d.on_mouse_move(cx.listener(crate::stage::pulled)).on_mouse_up(MouseButton::Left, cx.listener(|be, _, _, cx| { be.pull = None; be.save_prefs(); cx.notify(); })))
             .child(self.toast_layer(cx))
     }
 }
@@ -495,7 +530,7 @@ fn awake(w: &Window) { if w.is_window_active() && !calm() { stir(12); w.wake_art
 pub struct Shell { pub be: Entity<Be>, pub splash: Option<crate::splash::Splash> }
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (ready, slim, raft, fx) = { let b = self.be.read(cx); (b.e.phase == Phase::Ready, b.prefs.slim, b.raft.clone(), b.fx.clone()) };
+        let (ready, slim, raft, fx, rain) = { let b = self.be.read(cx); (b.e.phase == Phase::Ready, b.prefs.slim || b.filled(), b.raft.clone(), b.fx.clone(), b.calls.rain.clone()) };
         let full = || { let mut s = StyleRefinement::default(); s.size.width = Some(relative(1.).into()); s.size.height = Some(relative(1.).into()); s };
         let frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let splash = crate::splash::step(self, window, cx);
@@ -503,7 +538,7 @@ impl Render for Shell {
             .capture_key_down(cx.listener(|s, _, w, cx| { awake(w); if let Some(x) = &mut s.splash { x.skip(); cx.stop_propagation(); cx.notify(); } }))
             .child(AnyView::from(self.be.clone()).cached(full()))
             .when(ready && !slim, |d| d.child(div().absolute().left_0().bottom_0().w(px(SIDE)).h(px(crate::raft::TALL)).child(AnyView::from(raft).cached(full()))))
-            .child(div().absolute().inset_0().child(AnyView::from(fx).cached(full())))
+            .child(div().absolute().inset_0().child(AnyView::from(fx).cached(full()))).when(ready, |d| d.child(div().absolute().inset_0().child(AnyView::from(rain).cached(full()))))
             .children(splash)
             .when(frame && cfg!(target_os = "linux"), |d| d.children(crate::shell::edges(window)))
     }

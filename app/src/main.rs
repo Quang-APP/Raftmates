@@ -2,8 +2,8 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod app; mod auth;
-mod board; mod chat; mod create; mod cycles; mod dialogs; mod doc; mod draw; mod emoji; mod field; mod home; mod icons; mod issue; mod issues; mod links;
-mod lists; mod media; mod menu; mod motion; mod projects; mod raft; mod sea; mod settings; mod shell; mod sound; mod splash; mod system; mod theme; mod ui; mod view;
+mod board; mod calls; mod chat; mod create; mod cues; mod cycles; mod dialogs; mod doc; mod draw; mod emoji; mod field; mod home; mod icons; mod issue; mod issues; mod links;
+mod lists; mod media; mod menu; mod motion; mod projects; mod raft; mod sea; mod settings; mod shell; mod sound; mod splash; mod stage; mod system; mod theme; mod ui; mod view;
 #[cfg(test)]
 mod tests;
 

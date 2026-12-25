@@ -3,6 +3,7 @@ import app, { FileStore, Hub as RealHub, Vault, type Env } from "../src/worker/i
 export { FileStore, Vault };
 export class Hub extends RealHub {
   asked: string[] = [];
+  callWait = 400;
   async fetch(req: Request): Promise<Response> {
     const u = new URL(req.url);
     if (u.pathname === "/api/__test/alarm") { await this.alarm(); return new Response("ok"); }

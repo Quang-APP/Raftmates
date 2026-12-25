@@ -1,6 +1,6 @@
 # Raftmates
 
-App quản lý công việc cho nhóm nhỏ: issue, board, cycle, project, tài liệu, canvas, chat, bình luận, reaction, emoji riêng của nhóm. App native cho Windows và Linux, viết bằng Rust và GPUI. Dữ liệu của cả nhóm nằm trên tài khoản Cloudflare của bạn, chạy vừa trong gói miễn phí.
+App quản lý công việc cho nhóm nhỏ: issue, board, cycle, project, tài liệu, canvas, chat, gọi nhóm, share màn hình, bình luận, reaction, emoji riêng của nhóm. App native cho Windows và Linux, viết bằng Rust và GPUI. Dữ liệu của cả nhóm nằm trên tài khoản Cloudflare của bạn, chạy vừa trong gói miễn phí.
 
 ## Đưa lên lần đầu
 
@@ -69,6 +69,14 @@ Lúc mở app có một cảnh ngắn khoảng 2 giây, trong lúc đó app nạ
 
 Ở mục **Âm thanh** ngay trong trang đó, chọn tiếng riêng cho việc của bạn, tin khác và lúc xong việc, chỉnh to nhỏ, hoặc tắt hết. Bấm vào một tiếng là nghe thử. Tắt nhanh: `Ctrl K` rồi gõ "am thanh".
 
+## Bình luận trong issue
+
+Issue nhiều bình luận thì dùng thanh ngay trên phần **Diễn biến**: chỉ xem bình luận, chỉ xem thay đổi, xếp mới nhất lên trên, thu gọn hoặc mở hết. Bình luận cũ của cuộc trao đổi dài tự gập lại, bấm vào là mở.
+
+- **Thu gọn** một bình luận: chỉ phía bạn gọn lại, tin mới trong đó vẫn báo số.
+- **Đánh dấu xong** (dấu tích tròn): chuyện đã chốt thì gọn lại cho cả nhóm, ai cũng mở lại được.
+- Bấm vào thông báo, Hộp thư hay kết quả tìm kiếm là nhảy thẳng tới đúng bình luận đó.
+
 ## Tài liệu
 
 Mục **Tài liệu** nằm ngay dưới Project ở thanh bên (phím `G` rồi `D`), dành cho ý tưởng, thiết kế game, ghi chú buổi họp. Mỗi project cũng có tab **Tài liệu** chỉ gồm trang của project đó.
@@ -108,6 +116,22 @@ Mục **Chat** nằm dưới Tài liệu ở thanh bên (phím `G` rồi `R`). M
 - **Mất mạng**: vẫn đọc được các tin đã mở và viết tiếp được. Có mạng thì app tự gửi.
 
 `Alt ↑` `Alt ↓` đổi nhóm, thêm `Shift` thì chỉ qua nhóm có tin mới. Người có quyền chỉ xem vẫn nhắn và bình chọn được, nhưng không tạo nhóm và không gửi file.
+
+## Gọi nhóm và share màn hình
+
+Mở một nhóm chat hoặc tin nhắn riêng rồi bấm nút điện thoại ở góc trên. Trong nhóm thì ai muốn vào lúc nào cũng được, tên người đang gọi hiện ngay dưới nhóm ở thanh bên. Tin nhắn riêng thì máy bên kia đổ chuông.
+
+- **Giọng nói:** app tự lọc ồn, chống vọng và cân độ lớn. Bấm vào tên một người để chỉnh to nhỏ riêng cho người đó. Muốn giữ phím mới nói thì đổi ở **Cài đặt > Gọi thoại và camera**, ở đó cũng thử được mic.
+- **Share màn hình:** chọn cả màn hình hoặc một cửa sổ, 720p tới cỡ gốc, 15, 30 hoặc 60 hình mỗi giây, kèm tiếng của máy nếu muốn. **Chữ rõ nét** hợp với code và tài liệu, **Mượt** hợp với game và phim. Người khác bấm **Xem stream** mới nhận hình, nên không ai xem thì không tốn mạng.
+- **Camera:** bật tắt bất cứ lúc nào. Không mở phần cuộc gọi ra thì app cũng không tải hình.
+- **Tương tác:** thả emoji bay (cả emoji riêng của nhóm), 12 tiếng vui, giơ tay. Ai không thích tiếng vui thì tắt riêng phía mình.
+- **Vừa gọi vừa làm:** đi sang trang khác thì cuộc gọi vẫn chạy, màn hình đang xem thu nhỏ vào góc. `F11` xem đầy màn hình.
+
+Phím tắt, dùng được cả lúc đang gõ: `Ctrl Shift M` tắt mở mic, `D` tắt mở tiếng, `V` camera, `S` share màn hình, `H` giơ tay, `E` rời cuộc gọi.
+
+Tiếng và hình đi thẳng từ máy này sang máy kia, có mã hóa. Máy chủ của nhóm chỉ giúp các máy tìm thấy nhau nên không tốn thêm đồng nào. Đổi lại, người share gửi hình cho từng người xem: 5 người xem màn hình 1080p thì cần khoảng 10 tới 15 Mbps chiều tải lên, mạng yếu hơn thì app tự giảm nét. Hai máy không nối thẳng được với nhau thì app nhờ máy của một người khác trong cuộc gọi chuyển giúp. Nếu chỉ có hai người và cả hai mạng đều chặn thì cuộc gọi không nối được, lúc đó một người đổi sang mạng khác, ví dụ phát từ điện thoại.
+
+Một cuộc gọi có tối đa 12 người. Trên Linux dùng Wayland, máy sẽ tự hỏi bạn muốn share gì, và phím giữ để nói chỉ chạy khi app đang ở trước mặt. Trên Windows, nếu máy hỏi có cho Raftmates dùng mạng không thì bấm **Cho phép**.
 
 ## Link
 
@@ -184,7 +208,7 @@ cargo run --profile fast               # chạy thử app
 tools/release.sh                       # build bộ cài Linux và Windows vào server/site/download
 ```
 
-Build trên Linux cần Rust 1.95 trở lên, `clang` và các gói `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev`; lúc chạy cần `libvulkan1`. Build bản Windows từ Linux cần thêm `mingw-w64`, `nsis` và `rustup target add x86_64-pc-windows-gnu`.
+Build trên Linux cần Rust 1.95 trở lên, `clang`, `cmake`, `nasm` và các gói `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev`; lúc chạy cần `libvulkan1`. Build bản Windows từ Linux cần thêm `mingw-w64`, `nsis` và `rustup target add x86_64-pc-windows-gnu`.
 
 Tác giả các commit có sẵn để trung tính. Đặt tên của bạn trước khi commit: `git config user.name "Tên"`, `git config user.email "ban@example.com"`.
 

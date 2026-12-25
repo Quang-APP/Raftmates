@@ -2,3 +2,5 @@
 linker = "x86_64-w64-mingw32-gcc"
 ar = "x86_64-w64-mingw32-ar"
 rustflags = ["-C", "link-arg=-static-libgcc"]
+[env]
+CMAKE_TOOLCHAIN_FILE = { value = "packaging/rtc.cmake", relative = true }

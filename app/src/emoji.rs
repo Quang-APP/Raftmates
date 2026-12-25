@@ -88,6 +88,25 @@ pub fn paint(file: Id, b: Bounds<Pixels>, w: &mut Window, cx: &mut App) {
 pub fn own(file: Id, z: f32) -> AnyElement { canvas(|_, _, _| (), move |b, _, w, cx| paint(file, b, w, cx)).flex_none().size(px(z)).into_any_element() }
 /// What a reaction is stored as: the emoji itself, or `:id:` for one of the group's own.
 pub fn own_key(id: Id) -> String { format!(":{id}:") }
+/// One line of plain words, with the group's own emoji as pictures where the words only name them.
+pub fn said(s: &store::Store, words: &str, z: f32) -> Div {
+    let l = in_words(words, |n| s.emojis.values().find(|e| &*e.name == n).map(|e| e.file_id));
+    if !l.iter().any(|x| x.is_err()) { return line(words.to_string()); }
+    row().min_w_0().overflow_hidden().whitespace_nowrap().children(l.into_iter().map(|x| match x { Ok(w) => div().flex_none().child(w).into_any_element(), Err(f) => div().flex_none().px(px(1.)).child(own(f, z)).into_any_element() }))
+}
+fn in_words(words: &str, find: impl Fn(&str) -> Option<Id>) -> Vec<Result<String, Id>> {
+    let (mut l, mut rest, mut kept) = (vec![], words, String::new());
+    while let Some(i) = rest.find(':') {
+        let after = &rest[i + 1..];
+        match after.find(':').filter(|j| (1..=40).contains(j)).and_then(|j| find(&after[..j]).map(|f| (f, j))) {
+            Some((f, j)) => { kept += &rest[..i]; if !kept.is_empty() { l.push(Ok(std::mem::take(&mut kept))); } l.push(Err(f)); rest = &after[j + 1..]; }
+            None => { kept += &rest[..=i]; rest = after; }
+        }
+    }
+    kept += rest;
+    if !kept.is_empty() { l.push(Ok(kept)); }
+    l
+}
 pub fn read_key(k: &str) -> Option<Id> { k.strip_prefix(':')?.strip_suffix(':').and_then(Id::parse) }
 pub fn glyph(k: &str, z: f32) -> AnyElement {
     match read_key(k) { Some(id) => file_of(id).map_or_else(|| div().text_color(th().ink3).child(ic(Icon::QUESTION, z)).into_any_element(), |f| own(f, z)), None => emoji(k, z).into_any_element() }
@@ -96,6 +115,36 @@ pub fn name_of(s: &store::Store, k: &str) -> String {
     if let Some(id) = read_key(k) { return s.emojis.get(&id).map_or(String::new(), |e| format!(":{}:", e.name)); }
     let bare: String = k.chars().filter(|c| !('\u{1f3fb}'..='\u{1f3ff}').contains(c) && *c != '\u{fe0f}').collect();
     all().iter().find(|e| e.c == k || e.c.chars().filter(|c| *c != '\u{fe0f}').eq(bare.chars())).map_or(String::new(), |e| e.name().into())
+}
+/// An emoji without its skin colour.
+pub fn bare(k: &str) -> String { k.chars().filter(|c| !('\u{1f3fb}'..='\u{1f3ff}').contains(c) && *c != '\u{fe0f}').collect() }
+/// The name people type for it, the same in both languages: `:raising_hands::skin-tone-4:`.
+pub fn code_of(s: &store::Store, k: &str) -> String {
+    if let Some(id) = read_key(k) { return s.emojis.get(&id).map_or(String::new(), |e| format!(":{}:", e.name)); }
+    let b = bare(k);
+    let name = all().iter().find(|e| bare(e.c) == b).map_or(String::new(), |e| e.en.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("_").to_lowercase());
+    let tone = k.chars().find(|c| ('\u{1f3fb}'..='\u{1f3ff}').contains(c)).map_or(String::new(), |c| format!(":skin-tone-{}:", c as u32 - 0x1f3fb + 2));
+    format!(":{name}:{tone}")
+}
+/// "An, Bình and you": everybody by name, I last.
+pub fn names(s: &store::Store, us: &[Id], me: Option<Id>) -> String {
+    let mut l: Vec<String> = us.iter().filter(|u| Some(**u) != me).map(|u| s.users.get(u).map_or(t("Someone who left", "Người đã rời nhóm").to_string(), |u| u.name.to_string())).collect();
+    if us.len() > 40 { let more = l.len() - 39; l.truncate(39); l.push(t(format!("{more} more"), format!("{more} người nữa"))); }
+    if me.is_some_and(|m| us.contains(&m)) { l.push(if l.is_empty() { t("You", "Bạn") } else { t("you", "bạn") }.into()); }
+    let Some(last) = l.pop() else { return String::new() };
+    if l.is_empty() { last } else { format!("{} {} {last}", l.join(", "), t("and", "và")) }
+}
+struct Did { key: String, code: String, who: String }
+/// Who reacted: the emoji large, and the names under it.
+struct Told { who: Rc<Vec<Did>> }
+impl Render for Told {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let c = th();
+        let (bg, ink) = if c.dark { (c.bg3, c.ink) } else { (c.ink, white()) };
+        div().pt(px(5.)).child(col().items_center().gap(px(9.)).max_w(px(330.)).min_w(px(120.)).px(px(16.)).pt(px(13.)).pb(px(12.)).rounded(px(12.)).bg(bg).text_color(ink).font_family(SANS).text_size(px(12.5)).line_height(px(17.)).shadow_xl()
+            .child(row().flex_wrap().justify_center().gap(px(6.)).children(self.who.iter().take(8).map(|d| row().flex_none().justify_center().size(px(46.)).rounded(px(9.)).bg(white()).child(glyph(&d.key, 34.)))))
+            .children(self.who.iter().map(|d| div().w_full().text_center().child(StyledText::new(format!("{} {} {}", d.who, t("reacted with", "đã thả"), d.code)).with_highlights([(0..d.who.len(), HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() }), (d.who.len()..d.who.len() + 2 + t("reacted with", "đã thả").len() + d.code.len(), HighlightStyle { color: Some(ink.opacity(0.68)), ..Default::default() })])))))
+    }
 }
 /// The group's own emoji by name; `q` is folded.
 fn mine(s: &store::Store, q: &str) -> Vec<Arc<Emoji>> {
@@ -253,20 +302,29 @@ impl Be {
     pub fn reactions(&self, at: String, r: &std::collections::BTreeMap<String, Vec<Id>>, edit: bool, cx: &mut Context<Self>, flip: impl Fn(&mut Be, &str, &mut Window, &mut Context<Be>) + 'static) -> Div {
         let (c, s) = (th(), self.s());
         let flip: Rc<dyn Fn(&mut Be, &str, &mut Window, &mut Context<Be>)> = Rc::new(flip);
-        let mut l: Vec<_> = r.iter().filter(|x| !x.1.is_empty() && read_key(x.0).is_none_or(|i| s.emojis.contains_key(&i))).collect();
-        l.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0)));
+        // The same hand in several skin colours is one thing to count, as long as the group is small enough to see them all.
+        let mut l: Vec<(String, Vec<(&String, &Vec<Id>)>)> = vec![];
+        for (k, us) in r.iter().filter(|x| !x.1.is_empty() && read_key(x.0).is_none_or(|i| s.emojis.contains_key(&i))) { let b = bare(k); match l.iter_mut().find(|x| x.0 == b) { Some(x) => x.1.push((k, us)), None => l.push((b, vec![(k, us)])) } }
+        let sum = |x: &Vec<(&String, &Vec<Id>)>| x.iter().map(|k| k.1.len()).sum::<usize>();
+        for x in &mut l { x.1.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0))); }
+        l.sort_by(|a, b| sum(&b.1).cmp(&sum(&a.1)).then(a.0.cmp(&b.0)));
         let more: SharedString = format!("rx-{at}").into();
         let m2 = more.clone();
         let f3 = flip.clone();
         let any = !l.is_empty();
-        row().flex_wrap().gap(px(5.)).children(l.into_iter().map(|(e, us)| {
-            let on = self.me().is_some_and(|m| us.contains(&m));
-            let names = us.iter().filter_map(|u| s.users.get(u)).map(|u| if Some(u.id) == self.me() { t("You", "Bạn").to_string() } else { u.name.to_string() }).collect::<Vec<_>>().join(", ");
-            let (e2, f) = (e.clone(), flip.clone());
+        let me = self.me();
+        row().flex_wrap().gap(px(5.)).children(l.into_iter().map(|(e, kinds)| {
+            let n = sum(&kinds);
+            let own = kinds.iter().find(|k| me.is_some_and(|m| k.1.contains(&m))).map(|k| k.0.clone());
+            let on = own.is_some();
+            // A press adds mine in my own colour, or takes it back.
+            let (press, f) = (own.unwrap_or_else(|| if all().iter().any(|x| x.skin && bare(x.c) == e) { all().iter().find(|x| x.skin && bare(x.c) == e).map_or(e.clone(), |x| tinted(x.c, self.prefs.tone)) } else { kinds[0].0.clone() }), flip.clone());
+            let who: Rc<Vec<Did>> = Rc::new(kinds.iter().map(|(k, us)| Did { key: k.to_string(), code: code_of(s, k), who: names(s, us, me) }).collect());
+            let shown = kinds.len().min(5);
             row().id(SharedString::from(format!("rx-{at}-{e}"))).flex_none().gap(px(6.)).h(px(26.)).px(px(8.)).rounded_full().border_1().border_color(if on { c.water } else { c.line }).bg(if on { c.water_soft } else { c.bg2 }).text_size(px(12.)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if on { c.water } else { c.ink2 }).cursor_pointer().hover(move |s| s.border_color(if on { c.water } else { c.line2 }))
-                .tooltip(tip(format!("{names} · {}", name_of(s, e)), "")).child(glyph(e, 17.)).child(us.len().to_string())
-                .on_click(cx.listener(move |be, _, w, cx| f(be, &e2, w, cx)))
-                .with_animation(SharedString::from(format!("pop-{at}-{e}-{}", us.len())), anim(SLOW), |d, x| d.mt(px((1. - back(x)) * 7.)))
+                .tooltip(move |_, cx| { let who = who.clone(); cx.new(|_| Told { who }).into() }).child(row().gap(px(2.)).children(kinds.iter().take(shown).map(|k| glyph(k.0, 17.)))).child(n.to_string())
+                .on_click(cx.listener(move |be, _, w, cx| f(be, &press, w, cx)))
+                .with_animation(SharedString::from(format!("pop-{at}-{e}-{n}")), anim(SLOW), |d, x| d.mt(px((1. - back(x)) * 7.)))
         })).when(edit, |d| d.child(row().id(more.clone()).relative().flex_none().justify_center().h(px(26.)).gap(px(5.)).px(px(8.)).rounded_full().border_1().border_color(c.line).text_color(c.ink3).text_size(px(12.)).cursor_pointer().hover(move |s| s.bg(c.bg3).text_color(c.ink)).tooltip(tip(t("React", "Thả cảm xúc"), "")).child(spot(more)).child(ic(Icon::SMILEY, 16.)).when(!any, |d| d.child(t("React", "Thả cảm xúc")))
             .on_click(cx.listener(move |be, _, w, cx| { let f = f3.clone(); open(be, Spot::Named(m2.clone()), true, w, cx, move |be, p, w, cx| f(be, &p.key(), w, cx)); }))))
     }
@@ -463,5 +521,19 @@ mod tests {
         assert_eq!(act::emoji_name(&s, "Mèo Béo (1).PNG", &[]), "meo-beo-1");
         assert_eq!(act::emoji_name(&s, "ảnh.gif", &["anh".into()]), "anh2");
         assert_eq!(act::emoji_name(&s, "字.png", &[]), "emoji");
+    }
+}
+
+#[cfg(test)]
+mod said_tests {
+    use super::{Id, in_words};
+    #[test]
+    fn own_emoji_in_plain_words() {
+        let f = Id::new();
+        let find = |n: &str| (n == "ca_vui").then_some(f);
+        assert_eq!(in_words("10:30 :ca_vui::ca_vui: nha: ok", find), vec![Ok("10:30 ".into()), Err(f), Err(f), Ok(" nha: ok".into())]);
+        assert_eq!(in_words("::ca_vui:", find), vec![Ok(":".into()), Err(f)]);
+        assert_eq!(in_words("chỉ chữ :lạ:", find), vec![Ok("chỉ chữ :lạ:".into())]);
+        assert!(in_words("", find).is_empty());
     }
 }

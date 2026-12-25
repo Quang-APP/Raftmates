@@ -15,3 +15,7 @@ All are version 0.3.0 from crates.io. Each change is marked `Local patch (Raftma
 **gpui_renderer_d3d11**: the depth buffer has 16 bits here too. the shaders are kept compiled in `compiled/`, because the Windows program is built on Linux, where `fxc.exe` does not run. `tools/shaders.c` makes them again. `art` is drawn here too, with the vertices of the quads and a pixel shader from the same `tools/art.txt`.
 
 **zed-xim-ctext**: reads the text of X11 input methods as the format is written down. Before, a word such as "cười" lost its last letter.
+
+**Films** (gpui, gpui_renderer_wgpu, gpui_renderer_d3d11): a `PaintSurface` can carry a `Film`: a `Reel` that hands over its newest picture in NV12 at the moment the scene is presented. `Window::paint_film` puts one into the scene, with round corners and turned like a mirror if wanted, and `Window::show_films` presents the last scene again, so 30 pictures a second draw no view. The shaders turn BT.709 into RGB, average when a picture is shown smaller, and sharpen edges (Catmull-Rom) when it is shown larger. On macOS surfaces are as they were.
+
+**str0m-rust-crypto** (0.7.0): the certificate of a call is made with `ring`, which the app uses anyway, in place of a second encryption library.

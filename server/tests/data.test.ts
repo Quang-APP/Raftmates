@@ -172,6 +172,14 @@ describe("comments and the inbox", () => {
     expect((await cam.try(["comment.react", { id: c, emoji: "<b>", on: true }])).status).toBe(400);
     const v = (await an.get("issue/" + id)).body.changes.find((x: any) => x.id === c).v;
     expect(v.reactions).toEqual({ "🎉": [C] });
+    // A settled talk folds for everyone, and an answer opens it again.
+    expect((await cam.try(["comment.close", { id: r, on: true }])).body.error).toBe("bad_parent");
+    await cam.ops(["comment.close", { id: c, on: true }]);
+    const of = async (x: string) => (await an.get("issue/" + id)).body.changes.find((y: any) => y.id === x).v;
+    expect(await of(c)).toMatchObject({ closedBy: C });
+    expect((await of(c)).closedAt).toBeGreaterThan(0);
+    await binh.ops(["comment.create", { id: newId(), issueId: id, parentId: r, body: textDoc("chưa xong") }]);
+    expect(await of(c)).toMatchObject({ closedAt: null, closedBy: null });
     await an.ops(["comment.delete", { id: c }]);
     expect((await get(id)).commentCount).toBe(0);
   });

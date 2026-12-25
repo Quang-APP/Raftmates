@@ -124,11 +124,15 @@ impl Be {
         col().size_full().child(top).child(scroller("inbox", &self.scroll, p))
     }
 }
+/// The comment that a notification is about.
+pub fn note_at(n: &Notification) -> Option<Id> { n.data.get("commentId").and_then(|v| v.as_str()).and_then(Id::parse) }
 fn open_note(be: &mut Be, id: Id, about: Id, w: &mut Window, cx: &mut Context<Be>) {
+    let to = be.s().notes.get(&id).and_then(|n| note_at(n));
     let at = be.s().notes.get(&id).filter(|n| n.kind == NoteKind::Chat).and_then(|n| Some((n.data.get("messageId")?.as_str().and_then(Id::parse)?, n.data.get("n")?.as_i64()?)));
     let r = be.place_of(about);
     be.go(r, w, cx);
     if let Some((m, n)) = at { crate::chat::jump(be, m, n, cx); }
+    if let Some(c) = to { crate::issue::aim(be, c, cx); }
 }
 pub fn inbox_key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> bool {
     match name {

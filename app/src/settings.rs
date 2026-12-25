@@ -21,7 +21,7 @@ pub struct Import { pub busy: bool, list: Rc<Vec<Rec>>, who: Vec<(String, Option
 pub fn role_name(r: Role) -> &'static str { match r { Role::Owner => t("Owner", "Chủ nhóm"), Role::Admin => t("Admin", "Quản trị"), Role::Member => t("Member", "Thành viên"), Role::Viewer => t("Viewer", "Chỉ xem") } }
 fn tabs(be: &Be) -> Vec<(Tab, Icon, &'static str)> {
     let (admin, edit) = (be.admin(), be.can());
-    let mut v = vec![(Tab::Me, Icon::USER_CIRCLE, t("Me", "Tài khoản")), (Tab::App, Icon::DESKTOP, t("This app", "App trên máy này")), (Tab::People, Icon::USERS_THREE, t("People", "Mọi người")), (Tab::Emoji, Icon::SMILEY_STICKER, "Emoji")];
+    let mut v = vec![(Tab::Me, Icon::USER_CIRCLE, t("Me", "Tài khoản")), (Tab::App, Icon::DESKTOP, t("This app", "App trên máy này")), (Tab::Voice, Icon::HEADPHONES, t("Voice and camera", "Gọi thoại và camera")), (Tab::People, Icon::USERS_THREE, t("People", "Mọi người")), (Tab::Emoji, Icon::SMILEY_STICKER, "Emoji")];
     if edit { v.extend([(Tab::Labels, Icon::TAG, t("Labels", "Nhãn")), (Tab::Templates, Icon::FILE_TEXT, t("Templates", "Mẫu issue"))]); }
     v.push((Tab::Agents, Icon::ROBOT, "AI agent"));
     if admin { v.extend([(Tab::Steps, Icon::CIRCLE_HALF, t("Statuses", "Trạng thái")), (Tab::Group, Icon::BOAT, t("Group and cycles", "Nhóm và cycle")), (Tab::Tools, Icon::GITHUB_LOGO, "GitHub, Discord")]); }
@@ -34,6 +34,7 @@ pub fn open(be: &mut Be, tab: Tab, w: &mut Window, cx: &mut Context<Be>) {
     let keep = std::mem::take(&mut be.settings);
     be.settings = Settings { busy: keep.busy, part: keep.part, ..Settings::default() };
     match tab {
+        Tab::Voice => crate::calls::find_devices(be, w, cx),
         Tab::Me => {
             let n = be.s().my().map_or(String::new(), |u| u.name.to_string());
             line_field(be, "name", &n, 60, w, cx, |be, v, w, cx| { let n = v.trim().to_string(); if n.is_empty() { return; } if be.s().my().is_some_and(|u| *u.name != *n) { me_set(be, json!({"name": n}), w, cx); be.say(t("Saved", "Đã lưu"), cx); } });
@@ -122,13 +123,13 @@ pub fn sign_out(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
 }
 
 /// A part of a page: title, a line about it, what stands at the right, and the rest.
-fn part(title: impl Into<SharedString>, words: impl Into<SharedString>, end: Option<AnyElement>) -> Div {
+pub fn part(title: impl Into<SharedString>, words: impl Into<SharedString>, end: Option<AnyElement>) -> Div {
     let (c, words) = (th(), words.into());
     col().pb(px(30.)).gap(px(12.)).child(row().items_start().gap(px(14.)).child(col().flex_1().min_w_0().gap(px(2.)).child(div().font_family(SHOW).font_weight(FontWeight::BOLD).text_size(px(16.)).line_height(px(24.)).child(title.into())).when(!words.is_empty(), |d| d.child(div().text_color(c.ink2).child(words)))).children(end))
 }
-fn sheet_of() -> Div { let c = th(); col().rounded(px(12.)).border_1().border_color(c.line).overflow_hidden() }
-fn cut(n: usize) -> Div { let c = th(); row().min_h(px(48.)).px(px(14.)).py(px(8.)).gap(px(12.)).when(n > 0, |d| d.border_t_1().border_color(c.line)) }
-fn pair(a: impl Into<SharedString>, b: impl Into<SharedString>) -> Div { let (c, b) = (th(), b.into()); col().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child(a.into())).when(!b.is_empty(), |d| d.child(div().text_size(px(12.5)).text_color(c.ink3).child(b))) }
+pub fn sheet_of() -> Div { let c = th(); col().rounded(px(12.)).border_1().border_color(c.line).overflow_hidden() }
+pub fn cut(n: usize) -> Div { let c = th(); row().min_h(px(48.)).px(px(14.)).py(px(8.)).gap(px(12.)).when(n > 0, |d| d.border_t_1().border_color(c.line)) }
+pub fn pair(a: impl Into<SharedString>, b: impl Into<SharedString>) -> Div { let (c, b) = (th(), b.into()); col().flex_1().min_w_0().child(div().font_weight(FontWeight::MEDIUM).child(a.into())).when(!b.is_empty(), |d| d.child(div().text_size(px(12.5)).text_color(c.ink3).child(b))) }
 
 impl Be {
     pub fn settings_page(&mut self, tab: Tab, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -142,7 +143,7 @@ impl Be {
             row().id(n).gap(px(10.)).h(px(33.)).px(px(10.)).rounded(px(8.)).cursor_pointer().text_color(if on { c.ink } else { c.ink2 }).when(on, |d| d.bg(c.bg3).font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.hover(move |s| s.bg(c.bg2))).child(ic(i, 16.)).child(line(n)).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Settings(k), w, cx)))
         }));
         let body = match tab {
-            Tab::Me => self.set_me(window, cx), Tab::App => self.set_app(cx), Tab::People => self.set_people(cx), Tab::Labels => self.set_labels(cx), Tab::Emoji => part("Emoji", "", None).child(self.emoji_page(cx)), Tab::Steps => self.set_steps(cx),
+            Tab::Me => self.set_me(window, cx), Tab::App => self.set_app(cx), Tab::Voice => self.set_voice(window, cx), Tab::People => self.set_people(cx), Tab::Labels => self.set_labels(cx), Tab::Emoji => part("Emoji", "", None).child(self.emoji_page(cx)), Tab::Steps => self.set_steps(cx),
             Tab::Templates => self.set_templates(cx), Tab::Group => self.set_group(window, cx), Tab::Agents => self.set_agents(cx), Tab::Tools => self.set_tools(window, cx), Tab::Storage => self.set_storage(cx), Tab::Backup => self.set_backup(cx),
         };
         let _ = name;

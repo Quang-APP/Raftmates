@@ -1462,22 +1462,20 @@ fn fs_poly_sprite(input: PolySpriteVarying) -> @location(0) vec4<f32> {
 
 // --- surfaces --- //
 
+// Local patch (Raftmates): films in BT.709 with rounded corners, made smaller without losing thin lines and larger without blur.
 struct SurfaceParams {
     bounds: Bounds,
     content_mask: Bounds,
+    corner_radii: Corners,
+    size: vec2<f32>,
+    opacity: f32,
+    mirror: f32,
 }
 
 @group(1) @binding(0) var<uniform> surface_locals: SurfaceParams;
 @group(1) @binding(1) var t_y: texture_2d<f32>;
 @group(1) @binding(2) var t_cb_cr: texture_2d<f32>;
 @group(1) @binding(3) var s_surface: sampler;
-
-const ycbcr_to_RGB = mat4x4<f32>(
-    vec4<f32>( 1.0000f,  1.0000f,  1.0000f, 0.0),
-    vec4<f32>( 0.0000f, -0.3441f,  1.7720f, 0.0),
-    vec4<f32>( 1.4020f, -0.7141f,  0.0000f, 0.0),
-    vec4<f32>(-0.7010f,  0.5291f, -0.8860f, 1.0),
-);
 
 struct SurfaceVarying {
     @builtin(position) position: vec4<f32>,
@@ -1492,18 +1490,64 @@ fn vs_surface(@builtin(vertex_index) vertex_id: u32) -> SurfaceVarying {
     let clipped = clip_to_mask(unit_vertex, surface_locals.bounds, surface_locals.content_mask);
     out.position = to_device_position_impl(clipped.position);
     // The whole texture is copied, so sample at the vertex's position within the unclipped bounds.
-    out.texture_position = clipped.unit_vertex;
+    out.texture_position = vec2<f32>(mix(clipped.unit_vertex.x, 1.0 - clipped.unit_vertex.x, surface_locals.mirror), clipped.unit_vertex.y);
     return out;
+}
+
+fn film_luma(at: vec2<f32>) -> f32 {
+    return textureSampleLevel(t_y, s_surface, at / surface_locals.size, 0.0).r;
+}
+
+// Catmull-Rom in nine looks: the edges of letters stay edges.
+fn film_larger(at: vec2<f32>) -> f32 {
+    let middle = floor(at - 0.5) + 0.5;
+    let f = at - middle;
+    let w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    let w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    let w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    let w3 = f * f * (-0.5 + 0.5 * f);
+    let w12 = w1 + w2;
+    let a = middle - 1.0;
+    let b = middle + w2 / w12;
+    let c = middle + 2.0;
+    let value = (film_luma(vec2<f32>(a.x, a.y)) * w0.x + film_luma(vec2<f32>(b.x, a.y)) * w12.x + film_luma(vec2<f32>(c.x, a.y)) * w3.x) * w0.y
+        + (film_luma(vec2<f32>(a.x, b.y)) * w0.x + film_luma(vec2<f32>(b.x, b.y)) * w12.x + film_luma(vec2<f32>(c.x, b.y)) * w3.x) * w12.y
+        + (film_luma(vec2<f32>(a.x, c.y)) * w0.x + film_luma(vec2<f32>(b.x, c.y)) * w12.x + film_luma(vec2<f32>(c.x, c.y)) * w3.x) * w3.y;
+    return clamp(value, 0.0, 1.0);
 }
 
 @fragment
 fn fs_surface(input: SurfaceVarying) -> @location(0) vec4<f32> {
-    let y_cb_cr = vec4<f32>(
-        textureSampleLevel(t_y, s_surface, input.texture_position, 0.0).r,
-        textureSampleLevel(t_cb_cr, s_surface, input.texture_position, 0.0).rg,
-        1.0);
-
-    return ycbcr_to_RGB * y_cb_cr;
+    let at = input.texture_position * surface_locals.size;
+    // How many points of the picture lie under one of the screen.
+    let points = surface_locals.size / max(surface_locals.bounds.size, vec2<f32>(1.0));
+    var y = 0.0;
+    var c = vec2<f32>(0.0);
+    if (max(points.x, points.y) > 1.05) {
+        // One look takes in two by two.
+        let looks = vec2<i32>(clamp(ceil(points * 0.5), vec2<f32>(1.0), vec2<f32>(6.0)));
+        let extra = max(looks, vec2<i32>(2));
+        for (var j = 0; j < extra.y; j++) {
+            for (var i = 0; i < extra.x; i++) {
+                let there = at + points * ((vec2<f32>(vec2<i32>(i, j)) + 0.5) / vec2<f32>(extra) - 0.5);
+                y += film_luma(there);
+                c += textureSampleLevel(t_cb_cr, s_surface, there / surface_locals.size, 0.0).rg;
+            }
+        }
+        y /= f32(extra.x * extra.y);
+        c /= f32(extra.x * extra.y);
+    } else {
+        if (min(points.x, points.y) < 0.95) { y = film_larger(at); } else { y = film_luma(at); }
+        c = textureSampleLevel(t_cb_cr, s_surface, input.texture_position, 0.0).rg;
+    }
+    let l = 1.1643836 * (y - 16.0 / 255.0);
+    let uv = c - 128.0 / 255.0;
+    let color = clamp(vec3<f32>(l + 1.7927 * uv.y, l - 0.2132 * uv.x - 0.5329 * uv.y, l + 2.1124 * uv.x), vec3<f32>(0.0), vec3<f32>(1.0));
+    // The corners are those of the part that shows.
+    let first = max(surface_locals.bounds.origin, surface_locals.content_mask.origin);
+    let last = min(surface_locals.bounds.origin + surface_locals.bounds.size, surface_locals.content_mask.origin + surface_locals.content_mask.size);
+    let distance = quad_sdf(input.position.xy, Bounds(first, last - first), surface_locals.corner_radii);
+    return blend_color(vec4<f32>(color, 1.0), surface_locals.opacity * saturate(0.5 - distance));
 }
 
 // --- art --- //

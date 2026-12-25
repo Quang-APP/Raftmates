@@ -162,8 +162,9 @@ rows! {
     /// Numbered in its room from 1 on, without holes. 0 while the server has not seen it. A deleted one stays as an empty place.
     Message {
         id: Id, room_id: Id, n: i64, user_id: Option<Id>, body: Str, reply_to: Option<Id>, quote: Option<Glimpse>, files: Vec<FileMeta>, poll: Option<Poll>, fwd: Option<Id>, created_at: Ms, edited_at: Option<Ms>, deleted_at: Option<Ms>,
-        reactions: BTreeMap<String, Vec<Id>>, #[serde(default)] via: Option<Str>,
+        reactions: BTreeMap<String, Vec<Id>>, #[serde(default)] via: Option<Str>, /** What a call left behind. */ #[serde(default)] call: Option<CallLog>,
     }
+    CallLog { at: Ms, end: Ms, who: Vec<Id>, missed: bool }
     Choice { id: Str, text: Str, #[serde(default)] by: Option<Id> }
     Poll { q: Str, opts: Vec<Choice>, multi: bool, anon: bool, add: bool, ends: Option<Ms>, closed: Option<Ms>, votes: BTreeMap<String, Vec<Id>> }
     /// One person in one room: how far they have read, and what they want to hear. Its id is `mix(room, person)`.
@@ -176,7 +177,7 @@ rows! {
     /// A picture of the group's own, used like an emoji: `:id:` in a reaction, `:[name](emoji:id)` in a text.
     Emoji { id: Id, name: Str, file_id: Id, created_by: Option<Id>, created_at: Ms }
     ProjectUpdate { id: Id, project_id: Id, user_id: Id, health: Health, body: Str, at: Ms }
-    Comment { id: Id, issue_id: Id, user_id: Option<Id>, parent_id: Option<Id>, body: Str, created_at: Ms, edited_at: Option<Ms>, reactions: BTreeMap<String, Vec<Id>>, via: Option<Str> }
+    Comment { id: Id, issue_id: Id, user_id: Option<Id>, parent_id: Option<Id>, body: Str, created_at: Ms, edited_at: Option<Ms>, reactions: BTreeMap<String, Vec<Id>>, via: Option<Str>, closed_at: Option<Ms>, closed_by: Option<Id> }
     Activity { id: Id, issue_id: Id, user_id: Option<Id>, kind: Str, data: Map<String, Value>, at: Ms }
     FileMeta {
         id: Id, issue_id: Option<Id>, name: Str, mime: Str, size: i64, kind: FileKind, width: Option<f64>, height: Option<f64>, duration: Option<f64>, hash: Option<Str>,

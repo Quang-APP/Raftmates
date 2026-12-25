@@ -187,7 +187,7 @@ impl Be {
             .child(line(i.title.to_string()).flex_1().font_weight(FontWeight::MEDIUM).when(over, |d| d.text_color(c.ink3)));
         if facts.blocked.contains(&id) && !over { d = d.child(row().flex_none().gap(px(4.)).h(px(20.)).px(px(6.)).rounded(px(6.)).bg(c.bad_soft).text_color(c.bad).text_size(px(11.5)).child(ic(Icon::PROHIBIT_INSET, 12.)).child(t("Blocked", "Bị chặn"))); }
         if let Some((a, b)) = facts.kids.get(&id) { d = d.child(small(row().gap(px(4.)).child(ring(*a as f32 / *b as f32, 12., c.water)).child(format!("{a}/{b}")))); }
-        if i.comment_count > 0 { d = d.child(row().flex_none().gap(px(3.)).text_size(px(11.5)).text_color(c.ink3).child(ic(Icon::CHAT_CIRCLE, 13.)).child(i.comment_count.to_string())); }
+        if i.comment_count > 0 { d = d.child(self.talk_count(id, i.comment_count, 13., 11.5, cx)); }
         for l in i.label_ids.iter().filter_map(|l| s.labels.get(l)).take(2) { d = d.child(label_pill(l, 20.)); }
         if i.label_ids.len() > 2 { d = d.child(count(i.label_ids.len() - 2)); }
         if project && let Some(p) = i.project_id.and_then(|p| s.projects.get(&p)) { d = d.child(small(row().gap(px(3.)).child(crate::emoji::glyph(&p.icon, 14.)).child(line(p.name.to_string()).max_w(px(110.))))); }
@@ -196,6 +196,12 @@ impl Be {
         d = d.child(self.press(("a", id), id, menu::assignee).child(avatar(i.assignee_id.and_then(|u| s.users.get(&u)).map(|u| &**u), 22.)));
         let d = self.pressable(d, id, cx);
         match glide_off { Some(o) => glide(id, o, d).into_any_element(), None => d.into_any_element() }
+    }
+    /// How much was said. A press leads straight to the newest word.
+    fn talk_count(&self, id: Id, n: i64, icon: f32, size: f32, cx: &mut Context<Self>) -> Stateful<Div> {
+        let c = th();
+        row().id(id2("talk", id)).flex_none().gap(px(3.)).px(px(4.)).mx(px(-4.)).h(px(18.)).rounded(px(5.)).text_size(px(size)).text_color(c.ink3).hover(move |s| s.bg(c.bg3).text_color(c.ink)).child(ic(Icon::CHAT_CIRCLE, icon)).child(n.to_string()).tooltip(tip(t("Go to the newest comment", "Tới bình luận mới nhất"), ""))
+            .on_click(cx.listener(move |be, _, w, cx| { cx.stop_propagation(); be.go(Route::Issue(id), w, cx); crate::issue::aim_last(be, cx); }))
     }
     /// A part of a row that opens a picker instead of the issue.
     fn press(&self, name: (&'static str, Id), id: Id, f: fn(&mut Be, Spot, On, &mut Window, &mut Context<Be>)) -> Press { Press { name: id2(name.0, name.1), id, f, weak: self.me_weak() } }
@@ -327,7 +333,7 @@ impl Be {
         for l in i.label_ids.iter().filter_map(|l| s.labels.get(l)).take(2) { foot = foot.child(label_pill(l, 19.)); }
         if project && let Some(p) = i.project_id.and_then(|p| s.projects.get(&p)) { foot = foot.child(row().gap(px(3.)).min_w_0().text_size(px(11.5)).text_color(c.ink2).child(crate::emoji::glyph(&p.icon, 14.)).child(line(p.name.to_string()))); }
         let head = row().w_full().gap(px(6.)).h(px(20.)).child(div().font_family(MONO).text_size(px(11.)).text_color(c.ink3).child(self.e.store.issue_key(i))).when(facts.blocked.contains(&id) && !over, |d| d.child(div().text_color(c.bad).child(ic(Icon::PROHIBIT_INSET, 13.)))).child(div().flex_1())
-            .when(i.file_count > 0, |d| d.child(row().gap(px(2.)).text_size(px(11.)).text_color(c.ink3).child(ic(Icon::PAPERCLIP, 12.)).child(i.file_count.to_string()))).when(i.comment_count > 0, |d| d.child(row().gap(px(2.)).text_size(px(11.)).text_color(c.ink3).child(ic(Icon::CHAT_CIRCLE, 12.)).child(i.comment_count.to_string())))
+            .when(i.file_count > 0, |d| d.child(row().gap(px(2.)).text_size(px(11.)).text_color(c.ink3).child(ic(Icon::PAPERCLIP, 12.)).child(i.file_count.to_string()))).when(i.comment_count > 0, |d| d.child(self.talk_count(id, i.comment_count, 12., 11., cx)))
             .when_some(i.estimate, |d, n| d.child(div().text_size(px(11.)).text_color(c.ink3).child(n.to_string())))
             .child(self.press(("a", id), id, menu::assignee).child(avatar(i.assignee_id.and_then(|u| s.users.get(&u)).map(|u| &**u), 20.)));
         let d = col().id(id2("c", id)).relative().size_full().px(px(11.)).py(px(9.)).gap(px(5.)).rounded(px(10.)).border_1().border_color(if sel || at { c.water } else { c.line }).bg(if sel { c.water_soft } else { c.card }).cursor_pointer().shadow_xs().hover(move |s| s.border_color(if sel || at { c.water } else { c.line2 }).shadow_md())

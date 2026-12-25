@@ -43,6 +43,24 @@ pub fn play(s: Sound, volume: u8) {
     let _ = std::thread::Builder::new().name("sound".into()).spawn(move || { let x = make(s, loud(volume)); out::play(&x, &move || TURN.load(Relaxed) != mine); });
 }
 
+/// One channel of samples, made to be heard once now.
+pub fn once(x: std::sync::Arc<[f32]>, much: f32) {
+    if cfg!(test) { return; }
+    let _ = std::thread::Builder::new().name("sound".into()).spawn(move || out::play(&both(&x, much), &|| false));
+}
+fn both(x: &[f32], much: f32) -> Vec<i16> { x.iter().flat_map(|v| { let v = (v * much * 32_000.) as i16; [v, v] }).collect() }
+/// Rings again and again, until it is told to stop.
+pub fn ring(x: Option<std::sync::Arc<[f32]>>, much: f32) {
+    static TURN: AtomicU64 = AtomicU64::new(0);
+    let mine = TURN.fetch_add(1, Relaxed) + 1;
+    let Some(x) = x.filter(|_| !cfg!(test)) else { return };
+    let _ = std::thread::Builder::new().name("ring".into()).spawn(move || {
+        let x = both(&x, much);
+        let over = || TURN.load(Relaxed) != mine;
+        while !over() { out::play(&x, &over); for _ in 0..12 { if over() { return; } std::thread::sleep(std::time::Duration::from_millis(50)); } }
+    });
+}
+
 struct Tape { l: Vec<f32>, r: Vec<f32>, seed: u32 }
 impl Tape {
     fn new(secs: f32) -> Tape { let n = (secs * RATE as f32) as usize; Tape { l: vec![0.; n], r: vec![0.; n], seed: 0x2545_f491 } }

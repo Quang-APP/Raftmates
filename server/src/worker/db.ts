@@ -21,7 +21,7 @@ export const TABLES: { [M in ModelName]: Cols<Models[M]> } = {
   favorite: { userId: "t", kind: "t", targetId: "t", sort: "t" },
   notification: { userId: "t", actorId: "t?", issueId: "t", kind: "t", data: "j", at: "i", readAt: "i?" },
   template: { name: "t", title: "t", body: "j?", props: "j", sort: "t" },
-  comment: { issueId: "t", userId: "t?", parentId: "t?", body: "j", createdAt: "i", editedAt: "i?", reactions: "j", via: "t?" },
+  comment: { issueId: "t", userId: "t?", parentId: "t?", body: "j", createdAt: "i", editedAt: "i?", reactions: "j", via: "t?", closedAt: "i?", closedBy: "t?" },
   activity: { issueId: "t", userId: "t?", kind: "t", data: "j", at: "i" },
   file: {
     issueId: "t?", name: "t", mime: "t", size: "i", kind: "t", width: "i?", height: "i?", duration: "i?", hash: "t?", thumbId: "t?",
@@ -36,7 +36,7 @@ export const TABLES: { [M in ModelName]: Cols<Models[M]> } = {
   tile: { pageId: "t", n: "i", items: "j" },
   room: { kind: "t", name: "t", icon: "t", topic: "t", projectId: "t?", memberIds: "j?", createdBy: "t?", createdAt: "i", archivedAt: "i?", n: "i", lastAt: "i", last: "j?", pins: "j" },
   message: {
-    roomId: "t", n: "i", userId: "t?", body: "j", replyTo: "t?", quote: "j?", files: "j", poll: "j?", fwd: "t?", createdAt: "i", editedAt: "i?", deletedAt: "i?", reactions: "j", via: "t?",
+    roomId: "t", n: "i", userId: "t?", body: "j", replyTo: "t?", quote: "j?", files: "j", poll: "j?", fwd: "t?", createdAt: "i", editedAt: "i?", deletedAt: "i?", reactions: "j", via: "t?", call: "j?",
   },
   seat: { roomId: "t", userId: "t", read: "i", level: "t", star: "b" },
   description: { doc: "j?", version: "i", userId: "t?", at: "i" },
@@ -99,6 +99,14 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   },
   // 1.6.0: what a link leads to. The old `preview` table stays as it was, empty of news.
   (sql) => { sql.exec(`CREATE TABLE IF NOT EXISTS card (url TEXT PRIMARY KEY, data TEXT NOT NULL, at INTEGER NOT NULL) WITHOUT ROWID`); },
+  // 1.7.0: a talk under an issue can be marked as settled.
+  (sql) => {
+    const has = new Set(sql.exec(`SELECT name FROM pragma_table_info('comment')`).toArray().map((x) => x.name));
+    if (!has.has("closedAt")) sql.exec(`ALTER TABLE comment ADD COLUMN "closedAt" INTEGER`);
+    if (!has.has("closedBy")) sql.exec(`ALTER TABLE comment ADD COLUMN "closedBy" TEXT`);
+  },
+  // 1.7.0: a call leaves a line in its room.
+  (sql) => { if (!sql.exec(`SELECT name FROM pragma_table_info('message') WHERE name='call'`).toArray().length) sql.exec(`ALTER TABLE message ADD COLUMN "call" TEXT`); },
 ];
 
 /** Takes out what others keep to themselves: who chose what where nobody should know, and how loud somebody wants a room. */

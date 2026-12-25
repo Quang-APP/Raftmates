@@ -51,7 +51,7 @@ use windows::{
             Dxgi::{
                 Common::{
                     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
-                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D16_UNORM, DXGI_SAMPLE_DESC,
+                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_SAMPLE_DESC,
                 },
                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
                 DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
@@ -79,6 +79,8 @@ pub struct D3D11Renderer {
     resources: Option<DirectXResources>,
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
+    /// Local patch (Raftmates)
+    films: Films,
     direct_composition: Option<DirectComposition>,
     font_rendering_params: FontRenderingParams,
     invalidate_devices: Arc<AtomicBool>,
@@ -130,6 +132,64 @@ struct DirectXRenderPipelines {
     mono_sprites: PipelineState<MonochromeSprite>,
     subpixel_sprites: PipelineState<SubpixelSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+}
+
+/// Local patch (Raftmates): the textures of films, kept from picture to picture, and what draws them, made with the first one.
+#[derive(Default)]
+struct Films {
+    tools: Option<FilmTools>,
+    list: std::collections::HashMap<u64, FilmTextures>,
+}
+struct FilmTools {
+    vertex: ID3D11VertexShader,
+    fragment: ID3D11PixelShader,
+    params: Option<ID3D11Buffer>,
+}
+struct FilmTextures {
+    size: (u32, u32),
+    serial: u64,
+    used: bool,
+    luma: (ID3D11Texture2D, Option<ID3D11ShaderResourceView>),
+    chroma: (ID3D11Texture2D, Option<ID3D11ShaderResourceView>),
+}
+#[repr(C)]
+struct FilmParams {
+    bounds: gpui::Bounds<gpui::ScaledPixels>,
+    mask: gpui::Bounds<gpui::ScaledPixels>,
+    radii: gpui::Corners<gpui::ScaledPixels>,
+    size: [f32; 2],
+    opacity: f32,
+    mirror: f32,
+}
+impl FilmTextures {
+    fn new(device: &ID3D11Device, size: (u32, u32)) -> Result<Self> {
+        let make = |format, width, height| -> Result<_> {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                Usage: D3D11_USAGE_DEFAULT,
+                BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+                CPUAccessFlags: 0,
+                MiscFlags: 0,
+            };
+            let (mut texture, mut view) = (None, None);
+            unsafe { device.CreateTexture2D(&desc, None, Some(&mut texture)) }?;
+            let texture = texture.context("film texture missing")?;
+            unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut view)) }?;
+            Ok((texture, view))
+        };
+        Ok(Self {
+            size,
+            serial: u64::MAX,
+            used: true,
+            luma: make(DXGI_FORMAT_R8_UNORM, size.0, size.1)?,
+            chroma: make(DXGI_FORMAT_R8G8_UNORM, size.0 / 2, size.1 / 2)?,
+        })
+    }
 }
 
 struct DirectXGlobalElements {
@@ -231,6 +291,7 @@ impl D3D11Renderer {
             resources: Some(resources),
             globals,
             pipelines,
+            films: Films::default(),
             direct_composition,
             font_rendering_params,
             invalidate_devices,
@@ -393,6 +454,7 @@ impl D3D11Renderer {
         self.resources = Some(resources);
         self.globals = globals;
         self.pipelines = pipelines;
+        self.films = Films::default();
         self.direct_composition = direct_composition;
         self.skip_draws = true;
         Ok(())
@@ -432,6 +494,10 @@ impl D3D11Renderer {
             depth_scale,
         )?;
         self.upload_scene_buffers(scene)?;
+        // Local patch (Raftmates): films that are no longer shown go away with this picture.
+        for film in self.films.list.values_mut() {
+            film.used = false;
+        }
 
         let annotation = self
             .devices
@@ -516,6 +582,7 @@ impl D3D11Renderer {
             })?;
         }
         self.discard_depth_buffer();
+        self.films.list.retain(|_, film| film.used);
         Ok(())
     }
 
@@ -913,8 +980,63 @@ impl D3D11Renderer {
     }
 
     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
+        // Local patch (Raftmates)
+        let devices = self.devices.as_ref().context("devices missing")?;
+        let context = &devices.device_context;
+        for surface in surfaces {
+            let film = &surface.film;
+            let Some((serial, picture)) = film.reel.now() else { continue };
+            let size = picture.size();
+            let whole = size.0 as usize * size.1 as usize;
+            if size.0 < 2 || size.1 < 2 || size.0.max(size.1) > 16384 || picture.luma().len() < whole || picture.chroma().len() < whole / 2 {
+                continue;
+            }
+            if self.films.tools.is_none() {
+                self.films.tools = Some(FilmTools {
+                    vertex: create_vertex_shader(&devices.device, shader_bytes(ShaderModule::Film, ShaderStage::Vertex)?)?,
+                    fragment: create_fragment_shader(&devices.device, shader_bytes(ShaderModule::Film, ShaderStage::Fragment)?)?,
+                    params: create_constant_buffer::<FilmParams>(&devices.device)?,
+                });
+            }
+            if self.films.list.get(&film.key).is_none_or(|textures| textures.size != size) {
+                self.films.list.insert(film.key, FilmTextures::new(&devices.device, size)?);
+            }
+            let (Some(tools), Some(textures)) = (&self.films.tools, self.films.list.get_mut(&film.key)) else { continue };
+            textures.used = true;
+            if textures.serial != serial {
+                textures.serial = serial;
+                unsafe {
+                    context.UpdateSubresource(&textures.luma.0, 0, None, picture.luma().as_ptr().cast(), size.0, 0);
+                    context.UpdateSubresource(&textures.chroma.0, 0, None, picture.chroma().as_ptr().cast(), size.0, 0);
+                }
+            }
+            update_buffer(context, tools.params.as_ref().context("film params missing")?, &[FilmParams {
+                bounds: surface.bounds,
+                mask: surface.content_mask.bounds,
+                radii: film.corner_radii.clone(),
+                size: [size.0 as f32, size.1 as f32],
+                opacity: film.opacity,
+                mirror: film.mirror as u32 as f32,
+            }])?;
+            set_pipeline_state(
+                context,
+                &[None],
+                D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+                &tools.vertex,
+                &tools.fragment,
+                &self.pipelines.poly_sprites.blend_state,
+                &self.pipelines.poly_sprites.depth_stencil_state,
+            );
+            unsafe {
+                context.VSSetConstantBuffers(2, Some(slice::from_ref(&tools.params)));
+                context.PSSetConstantBuffers(2, Some(slice::from_ref(&tools.params)));
+                context.PSSetSamplers(0, Some(slice::from_ref(&self.globals.sampler)));
+                context.PSSetShaderResources(0, Some(slice::from_ref(&textures.luma.1)));
+                context.PSSetShaderResources(2, Some(slice::from_ref(&textures.chroma.1)));
+                context.Draw(4, 0);
+                context.PSSetShaderResources(0, Some(&[None]));
+                context.PSSetShaderResources(2, Some(&[None]));
+            }
         }
         Ok(())
     }
@@ -1802,6 +1924,8 @@ pub(crate) mod shader_resources {
     pub(crate) enum ShaderModule {
         Quad,
         Art,
+        /// Local patch (Raftmates)
+        Film,
         OpaqueQuad,
         Shadow,
         Underline,
@@ -1831,6 +1955,8 @@ pub(crate) mod shader_resources {
             (ShaderModule::Quad, ShaderStage::Fragment) => compiled_shader!("quad_ps"),
             (ShaderModule::Art, ShaderStage::Vertex) => compiled_shader!("quad_vs"),
             (ShaderModule::Art, ShaderStage::Fragment) => compiled_shader!("art_ps"),
+            (ShaderModule::Film, ShaderStage::Vertex) => compiled_shader!("film_vs"),
+            (ShaderModule::Film, ShaderStage::Fragment) => compiled_shader!("film_ps"),
             (ShaderModule::OpaqueQuad, ShaderStage::Vertex) => compiled_shader!("opaque_quad_vs"),
             (ShaderModule::OpaqueQuad, ShaderStage::Fragment) => compiled_shader!("opaque_quad_ps"),
             (ShaderModule::Shadow, ShaderStage::Vertex) => compiled_shader!("shadow_vs"),

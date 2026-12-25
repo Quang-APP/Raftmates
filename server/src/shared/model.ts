@@ -74,6 +74,8 @@ export interface Comment {
   createdAt: number; editedAt: number | null; reactions: Record<string, string[]>;
   /** The AI agent that wrote it for that person. */
   via: string | null;
+  /** The talk under it is settled, so everyone sees it folded. Only on the first comment of a talk. */
+  closedAt: number | null; closedBy: string | null;
 }
 export interface Activity { id: string; issueId: string; userId: string | null; kind: string; data: Record<string, any>; at: number }
 export interface FileMeta {
@@ -118,7 +120,12 @@ export interface Message {
   id: string; roomId: string; n: number; userId: string | null; body: Doc; replyTo: string | null; quote: Glimpse | null; files: FileMeta[]; poll: Poll | null;
   /** Who said it first, when it was passed on from another room. */
   fwd: string | null; createdAt: number; editedAt: number | null; deletedAt: number | null; reactions: Record<string, string[]>; via: string | null;
+  /** What a call left behind. */
+  call: CallLog | null;
 }
+export interface CallLog { at: number; end: number; who: string[]; missed: boolean }
+/** Everyone sends to everyone, so more than this is no joy at home. */
+export const CALL_MOST = 12;
 export interface Poll { q: string; opts: { id: string; text: string; by: string | null }[]; multi: boolean; anon: boolean; add: boolean; ends: number | null; closed: number | null; votes: Record<string, string[]> }
 /** One person in one room: how far they have read, and what they want to hear. Its id comes from both, see seatId. */
 export interface Seat { id: string; roomId: string; userId: string; read: number; level: "all" | "mentions" | "none"; star: boolean }

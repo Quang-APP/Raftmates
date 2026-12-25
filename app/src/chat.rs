@@ -596,7 +596,7 @@ fn face(be: &Be, u: Option<&User>, size: f32, around: Hsla) -> Div {
     let d = (size * 0.32).clamp(7., 11.);
     div().relative().flex_none().child(avatar(u, size)).when(on, |x| x.child(div().absolute().right(px(-1.5)).bottom(px(-1.5)).size(px(d + 3.)).rounded_full().bg(around).p(px(1.5)).child(div().size_full().rounded_full().bg(rgb(0x4fd09a)))))
 }
-fn mark(be: &Be, r: &Room, size: f32, around: Hsla) -> AnyElement { match sign(be, r) { Sign::Person(u) => face(be, u.as_deref(), size, around).into_any_element(), s => row().flex_none().justify_center().size(px(size)).child(s.show(size * 0.84)).into_any_element() } }
+fn mark(be: &Be, r: &Room, size: f32, around: Hsla) -> AnyElement { match sign(be, r) { Sign::Person(u) => face(be, u.as_deref(), size, around).into_any_element(), s => { let s = match s { Sign::Icon(i, _) if around == th().side => Sign::Icon(i, th().side_dim), s => s }; row().flex_none().justify_center().size(px(size)).child(s.show(size * 0.84)).into_any_element() } } }
 /// How much is new: red when somebody calls me, or when it was said to me alone.
 fn badge(be: &Be, r: &Room, side: bool) -> Option<Div> {
     let (c, s) = (th(), be.s());
@@ -611,7 +611,7 @@ fn badge(be: &Be, r: &Room, side: bool) -> Option<Div> {
 pub fn shown(be: &Be) -> Vec<Arc<Room>> {
     let s = be.s();
     let mut left = 7;
-    chat::rooms(s, false).into_iter().filter(|r| { let must = s.seat(r.id).is_some_and(|x| x.star) || be.route == Route::Room(r.id) || s.unread(r.id) > 0 && chat::level(s, r.id) == Level::All || !chat::calls(s, r.id).is_empty(); if must { return true; } left -= 1; left >= 0 }).collect()
+    chat::rooms(s, false).into_iter().filter(|r| { let must = s.seat(r.id).is_some_and(|x| x.star) || be.route == Route::Room(r.id) || crate::calls::of_room(be, r.id).is_some() || s.unread(r.id) > 0 && chat::level(s, r.id) == Level::All || !chat::calls(s, r.id).is_empty(); if must { return true; } left -= 1; left >= 0 }).collect()
 }
 impl Be {
     pub fn side_rooms(&self, cx: &mut Context<Self>) -> Div {
@@ -631,7 +631,7 @@ impl Be {
             let busy = !chat::writing(s, &self.e.people, id).is_empty();
             l = l.child(row().id(id2("room", id)).relative().flex_none().gap(px(9.)).h(px(31.)).pl(px(22.)).pr(px(9.)).rounded(px(8.)).cursor_pointer().text_color(if on || new { white() } else { c.side_ink.opacity(if mute { 0.55 } else { 0.88 }) }).when(on, |d| d.bg(c.side3)).when(on || new, |d| d.font_weight(FontWeight::SEMIBOLD)).when(!on, |d| d.hover(move |s| s.bg(c.side2))).child(spot(format!("room-{id}")))
                 .child(mark(self, &r, 19., c.side)).child(line(name).flex_1()).when(busy, |d| d.child(div().flex_none().text_color(c.side_dim).child(ic(Icon::PENCIL_LINE, 13.)))).when(draft && !busy, |d| d.child(div().flex_none().text_color(c.side_dim).child(ic(Icon::PENCIL_SIMPLE, 12.))))
-                .children(badge(self, &r, true)).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Room(id), w, cx))).on_mouse_down(MouseButton::Right, cx.listener(move |be, e: &MouseDownEvent, w, cx| { cx.stop_propagation(); room_menu(be, Spot::At(e.position), id, w, cx); })));
+                .children(badge(self, &r, true)).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Room(id), w, cx))).on_mouse_down(MouseButton::Right, cx.listener(move |be, e: &MouseDownEvent, w, cx| { cx.stop_propagation(); room_menu(be, Spot::At(e.position), id, w, cx); }))).children(self.side_call(id, cx));
         }
         l
     }
@@ -660,7 +660,7 @@ impl Be {
             row().id(id2("r", id)).group("room").relative().gap(px(12.)).px(px(12.)).py(px(9.)).rounded(px(11.)).cursor_pointer().when(self.list.at == Some(id), |d| d.bg(c.bg3)).when(self.list.at != Some(id), |d| d.hover(move |s| s.bg(c.bg2))).child(spot(format!("i-{id}")))
                 .child(if r.kind == RoomKind::Dm && !chat::is_notes(s, r) { mark(self, r, 38., c.bg) } else { row().flex_none().justify_center().size(px(38.)).rounded(px(11.)).bg(c.bg3).text_color(c.ink2).child(mark(self, r, 24., c.bg3)).into_any_element() })
                 .child(col().flex_1().min_w_0().gap(px(1.)).child(row().gap(px(6.)).min_w_0().child(line(chat::title(s, r)).font_weight(if new { FontWeight::BOLD } else { FontWeight::SEMIBOLD })).when(r.member_ids.is_some() && r.kind == RoomKind::Room, |d| d.child(div().flex_none().text_color(c.ink3).child(ic(Icon::LOCK_SIMPLE, 12.)))).when(star, |d| d.child(div().flex_none().text_color(c.gold).child(ic(Icon::STAR_FILL, 12.)))).when(level != Level::All, |d| d.child(div().flex_none().text_color(c.ink3).child(ic(level_icon(level), 12.)))))
-                    .child(line(words).text_size(px(13.)).text_color(if busy.is_empty() { if new { c.ink2 } else { c.ink3 } } else { c.water })))
+                    .child(crate::emoji::said(s, &words, 16.).text_size(px(13.)).text_color(if busy.is_empty() { if new { c.ink2 } else { c.ink3 } } else { c.water })))
                 .child(col().flex_none().items_end().gap(px(4.)).child(div().text_size(px(12.)).text_color(c.ink3).child(date::ago(r.last_at, now))).children(badge(self, r, false)))
                 .child(div().opacity(0.).group_hover("room", |s| s.opacity(1.)).child(icon_btn(at.clone(), Icon::DOTS_THREE_BOLD, t("More", "Thêm"), "").child(spot(at)).on_click(cx.listener(move |be, _, w, cx| { cx.stop_propagation(); room_menu(be, Spot::Named(at2.clone()), id, w, cx); }))))
                 .on_click(cx.listener(move |be, _, w, cx| be.go(Route::Room(id), w, cx))).on_mouse_down(MouseButton::Right, cx.listener(move |be, e: &MouseDownEvent, w, cx| room_menu(be, Spot::At(e.position), id, w, cx)))
@@ -680,6 +680,13 @@ impl Be {
         fetch(self);
         let c = th();
         let (Some(r), true) = (self.s().rooms.get(&id).cloned(), self.talk.is_some()) else { return div() };
+        // My call stands above the talk, or in place of it.
+        let stage = if self.calls.now.as_ref().is_some_and(|n| n.room == id) { self.stage(window, cx) } else { None };
+        let view = self.calls.now.as_ref().map_or(crate::calls::View::Half, |n| n.view);
+        if stage.is_some() && view != crate::calls::View::Half {
+            let top = (view == crate::calls::View::Whole).then(|| self.room_top(&r, window, cx));
+            return col().size_full().children(top).child(div().flex_1().min_h_0().children(stage));
+        }
         let top = self.room_top(&r, window, cx);
         let t0 = self.talk.as_ref().unwrap();
         let (list, following, empty, log) = (t0.list.clone(), t0.list.is_following_tail(), t0.lines.is_empty(), t0.log(self));
@@ -694,7 +701,8 @@ impl Be {
         let main = col().flex_1().min_w_0().h_full().child(area).child(self.writers(&r, window, cx)).child(self.composer_of(&r, window, cx))
             .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(c.water_soft)).on_drop(cx.listener(move |be, p: &ExternalPaths, w, cx| if let Some(f) = be.talk.as_ref().filter(|t| may_write(be, t.room)).map(|t| t.say.clone()) { be.send_to_room(p.paths().iter().cloned().map(media::From::Path).collect(), id, f, w, cx); focus(be, w, cx); }));
         let side = self.talk.as_ref().is_some_and(|t| t.side.is_some()).then(|| self.side_panel(&r, window, cx));
-        col().size_full().child(top).child(row().flex_1().min_h_0().items_stretch().child(main).children(side))
+        let high = f32::from(window.viewport_size().height);
+        col().size_full().child(top).children(stage.map(|s| div().flex_none().h(px((high * 0.52).max(270.).min(high - 230.))).child(s))).children(self.call_bar(id, cx)).child(row().flex_1().min_h_0().items_stretch().child(main).children(side))
     }
     fn room_top(&mut self, r: &Arc<Room>, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = th();
@@ -710,6 +718,7 @@ impl Be {
         let pins = r.pins.len();
         let who: Vec<_> = if dm { vec![] } else { chat::members(s, r).into_iter().filter(|u| here(self, u.id) && Some(u.id) != s.me).collect() };
         let tools = row().gap(px(2.)).when(!who.is_empty(), |d| d.child(div().id("here").pr(px(6.)).cursor_pointer().child(faces(&who, 20., 5)).tooltip(tip(t(format!("Here now: {}", names(&who)), format!("Đang mở app: {}", names(&who))), "")).on_click(cx.listener(|be, _, w, cx| panel(be, Side::About, w, cx)))))
+            .children(self.call_button(r, cx))
             .child(look(icon_btn("t-find", Icon::MAGNIFYING_GLASS, t("Search here", "Tìm trong đoạn chat"), "Ctrl F"), on(|s| matches!(s, Side::Find { .. }))).on_click(cx.listener(|be, _, w, cx| find(be, w, cx))))
             .child(look(icon_btn("t-pins", Icon::PUSH_PIN, t("Pinned", "Tin đã ghim"), "").when(pins > 0, |d| d.w_auto().px(px(7.)).gap(px(4.)).child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(pins.to_string()))), on(|s| matches!(s, Side::Pins))).on_click(cx.listener(|be, _, w, cx| panel(be, Side::Pins, w, cx))))
             .child(look(icon_btn("t-files", Icon::IMAGE, t("Pictures and files", "Ảnh và file"), ""), on(|s| matches!(s, Side::Files(_)))).on_click(cx.listener(|be, _, w, cx| panel(be, Side::Files(None), w, cx))))
@@ -737,7 +746,7 @@ impl Be {
         let (on, src) = (f.read(cx).focus.is_focused(window), f.read(cx).text().to_string());
         let h = f.read(cx).focus.clone();
         let s = self.s();
-        let over = |icon: Icon, name: String, words: String, cx: &mut Context<Self>| row().gap(px(9.)).mx(px(8.)).mt(px(8.)).pl(px(10.)).pr(px(4.)).h(px(38.)).rounded(px(9.)).bg(c.bg2).child(div().text_color(c.water).child(ic(icon, 15.))).child(col().flex_1().min_w_0().line_height(px(16.)).text_size(px(12.)).child(line(name).font_weight(FontWeight::SEMIBOLD).text_color(c.water)).child(line(words).text_color(c.ink2))).child(icon_btn("over-x", Icon::X, t("Cancel", "Thôi"), "Esc").size(px(26.)).on_click(cx.listener(|be, _, w, cx| { if be.talk.as_ref().is_some_and(|t| t.edit.is_some()) { stop_edit(be, w, cx); } else if let Some(t) = &mut be.talk { t.reply = None; cx.notify(); } })));
+        let over = |icon: Icon, name: String, words: String, cx: &mut Context<Self>| row().gap(px(9.)).mx(px(8.)).mt(px(8.)).pl(px(10.)).pr(px(4.)).h(px(38.)).rounded(px(9.)).bg(c.bg2).child(div().text_color(c.water).child(ic(icon, 15.))).child(col().flex_1().min_w_0().line_height(px(16.)).text_size(px(12.)).child(line(name).font_weight(FontWeight::SEMIBOLD).text_color(c.water)).child(crate::emoji::said(s, &words, 16.).text_color(c.ink2))).child(icon_btn("over-x", Icon::X, t("Cancel", "Thôi"), "Esc").size(px(26.)).on_click(cx.listener(|be, _, w, cx| { if be.talk.as_ref().is_some_and(|t| t.edit.is_some()) { stop_edit(be, w, cx); } else if let Some(t) = &mut be.talk { t.reply = None; cx.notify(); } })));
         let head = if let Some((e, _)) = &tk.edit { s.messages.get(e).map(|m| over(Icon::PENCIL_SIMPLE, t("Editing", "Đang sửa").into(), chat::peek(s, &chat::glimpse(m), false), cx)) } else { tk.reply.and_then(|r| s.messages.get(&r)).map(|m| { let who = m.user_id.and_then(|u| s.users.get(&u)).map_or("?".into(), |u| u.name.to_string()); over(Icon::ARROW_BEND_UP_LEFT, t(format!("Reply to {who}"), format!("Trả lời {who}")), chat::peek(s, &chat::glimpse(m), false), cx) }) };
         // What goes along, as small pictures.
         let files = md::files(&src);
@@ -800,10 +809,11 @@ impl Be {
         if let Some(q) = &m.quote {
             let (qi, qn) = (q.id, q.n);
             let qu = q.u.and_then(|u| s.users.get(&u));
-            b = b.child(row().id(id2("mq", id)).max_w_full().self_start().gap(px(7.)).pl(px(9.)).pr(px(10.)).h(px(26.)).rounded(px(7.)).border_l_2().border_color(qu.map_or(c.line2, |u| hex(&u.color))).bg(c.bg2).text_size(px(12.5)).cursor_pointer().hover(move |s| s.bg(c.bg3)).child(avatar(qu.map(|u| &**u), 16.)).child(line(chat::peek(s, q, true)).text_color(c.ink2)).on_click(cx.listener(move |be, _, _, cx| jump(be, qi, qn, cx))));
+            b = b.child(row().id(id2("mq", id)).max_w_full().self_start().gap(px(7.)).pl(px(9.)).pr(px(10.)).h(px(26.)).rounded(px(7.)).border_l_2().border_color(qu.map_or(c.line2, |u| hex(&u.color))).bg(c.bg2).text_size(px(12.5)).cursor_pointer().hover(move |s| s.bg(c.bg3)).child(avatar(qu.map(|u| &**u), 16.)).child(crate::emoji::said(s, &chat::peek(s, q, true), 16.).text_color(c.ink2)).on_click(cx.listener(move |be, _, _, cx| jump(be, qi, qn, cx))));
         } else if m.reply_to.is_some() { b = b.child(div().text_size(px(12.5)).italic().text_color(c.ink3).child(t("Answers a message that was deleted", "Trả lời một tin đã bị xóa"))); }
         if let Some(f) = m.fwd { let n = s.users.get(&f).map_or("?".into(), |u| u.name.to_string()); b = b.child(row().gap(px(5.)).text_size(px(12.)).text_color(c.ink3).child(ic(Icon::ARROW_BEND_UP_RIGHT, 12.)).child(t(format!("Forwarded, by {n}"), format!("Chuyển tiếp, của {n}")))); }
-        if !m.body.is_empty() {
+        if let Some(l) = &m.call { b = b.child(self.call_line(m, l, cx)); }
+        else if !m.body.is_empty() {
             let mine = m.user_id == s.me;
             let tick: Option<crate::view::Tick> = mine.then(|| Rc::new(move |be: &mut Be, line: usize, w: &mut Window, cx: &mut Context<Be>| if let Some(m) = be.s().messages.get(&id).cloned() && let Some(n) = md::toggle_task(&m.body, line) { let s = chat::edit(be.s(), &m, &n); be.quiet(s, w, cx); }) as crate::view::Tick);
             b = b.child(div().max_w(px(820.)).child(self.prose(&m.body, Prose { name: format!("m{id}"), size: 14., tick, find: None }, cx)));

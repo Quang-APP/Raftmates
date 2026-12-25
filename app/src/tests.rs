@@ -3,7 +3,7 @@
 use core::prelude::v1::test;
 use std::{sync::Arc, time::Duration};
 
-use raftmates_core::{engine::{Engine, Phase}, store::{Cache, Store}, *};
+use raftmates_core::{chat as talks, engine::{Engine, Phase}, store::{Cache, Store}, *};
 use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext, TestDispatcher, VisualTestContext, point, px, size};
 
 use crate::{app::{Be, Prefs, Route, Shell, Tab}, field::{Field, Kind}};
@@ -27,7 +27,7 @@ fn open_with(seed: u64, signed_in: bool) -> (Entity<Be>, Cx) {
         e.phase = Phase::Ready;
     }
     let (shell, cx) = cx.add_window_view(move |w, cx| {
-        let be = gpui::AppContext::new(cx, |cx| Be::new(e, rx, Prefs { theme: 1, ..Prefs::default() }, w, cx));
+        let be = gpui::AppContext::new(cx, |cx| Be::new(e, rx, { let mut p = Prefs { theme: 1, ..Prefs::default() }; (p.voice.o.input, p.voice.o.output) = (raftmates_call::call::NOTHING.into(), raftmates_call::call::NOTHING.into()); p }, w, cx));
         crate::set_be(be.downgrade());
         Shell { be, splash: None }
     });
@@ -37,13 +37,15 @@ fn open_with(seed: u64, signed_in: bool) -> (Entity<Be>, Cx) {
 }
 /// Lets everything that was started come to rest, animations included.
 fn rest(cx: Cx) -> Cx { cx.run_until_parked(); cx.executor().advance_clock(Duration::from_millis(400)); cx.run_until_parked(); cx }
+/// Draws as many pictures as a screen does in a little over a second.
+fn frames(cx: Cx) -> Cx { for _ in 0..90 { cx.update(|w, cx| { w.simulate_next_frame(cx); }); cx.run_until_parked(); } cx }
 fn keys(cx: Cx, k: &str) -> Cx { cx.simulate_keystrokes(k); rest(cx) }
 fn write(cx: Cx, s: &str) -> Cx { cx.simulate_input(s); rest(cx) }
 fn go(be: &Entity<Be>, cx: Cx, r: Route) -> Cx { be.update_in(cx, |be, w, cx| be.go(r, w, cx)); rest(cx) }
 fn see<R>(be: &Entity<Be>, cx: &mut VisualTestContext, f: impl FnOnce(&Be) -> R) -> R { be.read_with(cx, |be, _| f(be)) }
 fn named(be: &Entity<Be>, cx: &mut VisualTestContext, title: &str) -> Arc<Issue> { see(be, cx, |be| be.s().issues.values().find(|i| &*i.title == title).cloned()).unwrap_or_else(|| panic!("no issue {title}")) }
 
-const TABS: [Tab; 12] = [Tab::Me, Tab::App, Tab::People, Tab::Labels, Tab::Emoji, Tab::Steps, Tab::Templates, Tab::Group, Tab::Agents, Tab::Tools, Tab::Storage, Tab::Backup];
+const TABS: [Tab; 13] = [Tab::Me, Tab::App, Tab::Voice, Tab::People, Tab::Labels, Tab::Emoji, Tab::Steps, Tab::Templates, Tab::Group, Tab::Agents, Tab::Tools, Tab::Storage, Tab::Backup];
 fn places(be: &Entity<Be>, cx: &mut VisualTestContext) -> Vec<Route> {
     let mut l = vec![Route::Home, Route::Inbox, Route::All, Route::Trash, Route::Cycles, Route::Projects, Route::Docs, Route::Chat];
     see(be, cx, |be| {
@@ -1071,4 +1073,206 @@ fn a_preview_is_hidden_and_shown_again() {
     // Not in what somebody else wrote.
     let other = see(&be, cx, |be| be.s().messages.values().find(|m| m.user_id != be.me() && m.deleted_at.is_none()).unwrap().id);
     assert!(see(&be, cx, |be| crate::links::unhide(be, &format!("m{other}")).is_none()));
+}
+
+/// Puts a talk under an issue, as if it had come from the server.
+fn said(be: &Entity<Be>, cx: Cx, l: serde_json::Value) -> Cx {
+    be.update_in(cx, |be, _, cx| { let c: Vec<Change> = l.as_array().unwrap().iter().map(|v| serde_json::from_value(serde_json::json!({"m": "comment", "id": v["id"], "v": v})).unwrap()).collect(); let q = be.e.store.cursor + 1; let i = c[0].v.as_ref().and_then(|v| v["issueId"].as_str()).and_then(Id::parse).unwrap(); be.e.store.load_details(i, q, &c); cx.notify(); });
+    rest(cx)
+}
+#[test]
+fn going_back_finds_the_tab_and_the_place() {
+    let (be, mut cx) = open(71);
+    let p = see(&be, cx, |be| be.s().issues.values().filter_map(|i| i.project_id).next().unwrap());
+    cx = go(&be, cx, Route::Project(p));
+    assert_eq!(see(&be, cx, |be| be.tab), crate::projects::Tab::Overview);
+    let at = see(&be, cx, |_| crate::ui::spot_of("t-issues")).expect("the tab").center();
+    cx.simulate_click(at, Modifiers::none());
+    cx = rest(cx);
+    assert_eq!(see(&be, cx, |be| be.tab), crate::projects::Tab::Issues);
+    let i = see(&be, cx, |be| be.s().issues.values().find(|i| i.project_id == Some(p)).unwrap().id);
+    cx = go(&be, cx, Route::Issue(i));
+    cx = keys(cx, "alt-left");
+    assert!(see(&be, cx, |be| be.route == Route::Project(p) && be.tab == crate::projects::Tab::Issues), "back on the same tab");
+    cx = keys(cx, "alt-right");
+    assert!(see(&be, cx, |be| be.route == Route::Issue(i)));
+    // Coming from elsewhere, a project still opens on the tab it was left on.
+    cx = go(&be, cx, Route::Home);
+    cx = go(&be, cx, Route::Project(p));
+    assert_eq!(see(&be, cx, |be| be.tab), crate::projects::Tab::Issues);
+}
+#[test]
+fn a_long_talk_folds_and_the_newest_word_is_found() {
+    let (be, mut cx) = open(72);
+    let i = see(&be, cx, |be| be.s().issues.values().next().unwrap().id);
+    let (me, other) = see(&be, cx, |be| (be.me().unwrap(), *be.s().users.keys().find(|u| Some(**u) != be.me()).unwrap()));
+    let ids: Vec<Id> = (0..30).map(|_| Id::new()).collect();
+    let now = date::now() - 3_600_000;
+    let of = |n: usize, parent: Option<Id>, body: String| serde_json::json!({"id": ids[n], "issueId": i, "userId": if n % 2 == 0 { me } else { other }, "parentId": parent, "body": body, "createdAt": now + n as i64 * 1000, "editedAt": null, "reactions": {}});
+    let mut l: Vec<_> = (0..22).map(|n| of(n, None, format!("Lời số {n}\n\n{}", "một dòng nữa\n\n".repeat(n % 5)))).collect();
+    l.extend((22..30).map(|n| of(n, Some(ids[20]), format!("Trả lời {n}"))));
+    cx = said(&be, cx, l.into());
+    cx = go(&be, cx, Route::Issue(i));
+    let shown = |cx: &mut VisualTestContext, n: usize| { crate::ui::clear_spots(); be.update_in(cx, |_, _, cx| cx.notify()); cx.run_until_parked(); see(&be, cx, |_| crate::ui::spot_of(&format!("cmt-{}", ids[n]))) };
+    assert!(shown(cx, 0).is_some() && shown(cx, 21).is_some() && shown(cx, 8).is_none(), "the middle waits");
+    assert!(shown(cx, 22).is_none() && shown(cx, 29).is_some(), "only the last answers of a long talk");
+    let in_view = |cx: &mut VisualTestContext, n: usize| { let b = shown(cx, n).expect("drawn"); let v = see(&be, cx, |be| be.scroll.bounds()); b.top() >= v.top() && b.top() < v.bottom() - px(20.) };
+    assert!(!in_view(cx, 29));
+    // To the newest, and to one that hides in the middle, and to an answer that hides.
+    be.update_in(cx, |be, _, cx| crate::issue::aim_last(be, cx));
+    cx = frames(cx);
+    assert!(in_view(cx, 29), "the newest is in view");
+    for n in [8, 23] { let id = ids[n]; be.update_in(cx, |be, _, cx| crate::issue::aim(be, id, cx)); cx = frames(cx); assert!(in_view(cx, n), "{n} is in view"); }
+    // Settled: one line, for me too, until it is opened.
+    let id = ids[20];
+    be.update_in(cx, |be, w, cx| { let s = act::close_comment(&be.e.store, &be.s().comments[&id].clone(), true); be.act(s, w, cx); });
+    cx = rest(cx);
+    assert!(shown(cx, 20).is_some_and(|b| b.size.height < px(50.)) && shown(cx, 29).is_none());
+    be.update_in(cx, |be, _, cx| crate::issue::aim(be, ids[29], cx));
+    cx = frames(cx);
+    assert!(in_view(cx, 29), "a settled talk opens for the one that is looked for");
+    for story in [1, 2, 0] { for new in [true, false] { be.update_in(cx, |be, _, cx| { be.prefs.story = story; be.prefs.story_new = new; cx.notify(); }); cx = rest(cx); assert_eq!(shown(cx, 21).is_some(), story != 2); } }
+}
+#[test]
+fn hands_of_every_colour_count_together() {
+    let (be, mut cx) = open(73);
+    let i = see(&be, cx, |be| be.s().issues.values().next().unwrap().id);
+    let (me, us) = see(&be, cx, |be| (be.me().unwrap(), be.s().users.keys().copied().filter(|u| Some(*u) != be.me()).collect::<Vec<_>>()));
+    see(&be, cx, |be| {
+        let s = be.s();
+        assert_eq!(crate::emoji::code_of(s, "👍🏿"), ":thumbs_up::skin-tone-6:");
+        assert_eq!(crate::emoji::names(s, &[me], Some(me)), if t("a", "b") == "a" { "You" } else { "Bạn" });
+        let two = crate::emoji::names(s, &[me, us[0], us[1]], Some(me));
+        assert!(two.contains(&*s.users[&us[0]].name) && two.ends_with(t(" and you", " và bạn")) && two.matches(',').count() == 1, "{two}");
+    });
+    cx = go(&be, cx, Route::Issue(i));
+    let id = Id::new();
+    cx = said(&be, cx, serde_json::json!([{"id": id, "issueId": i, "userId": us[0], "parentId": null, "body": "Xong rồi", "createdAt": 5, "editedAt": null, "reactions": {"🙌🏿": [us[0]], "🙌": [us[1], me], "🎉": [us[0]]}}]));
+    cx = rest(cx);
+    assert!(see(&be, cx, |be| be.s().comments[&id].reactions.len() == 3));
+}
+
+// ---- calls
+use crate::calls::{self, Pop, View};
+use raftmates_core::engine::{Calling, Sits};
+fn user(be: &Entity<Be>, cx: &mut VisualTestContext, n: usize) -> Id { see(be, cx, |be| { let me = be.me(); query::people(be.s(), false).into_iter().filter(|u| Some(u.id) != me).nth(n).unwrap().id }) }
+/// The server says who sits in the call of this room: person, leg and what they have on.
+fn seated(be: &Entity<Be>, cx: Cx, room: Id, at: i64, who: &[(Id, &str, &str)]) -> Cx {
+    let who: Vec<Sits> = who.iter().map(|w| Sits { u: w.0, leg: w.1.into(), f: w.2.into() }).collect();
+    be.update_in(cx, |be, w, cx| { be.e.calls.retain(|c| c.room != room); if let Some(f) = who.first() { let by = f.u; be.e.calls.push(Calling { room, at, by, who }); } calls::changed(be, w, cx); });
+    rest(cx)
+}
+fn my_leg(be: &Entity<Be>, cx: &mut VisualTestContext) -> String { see(be, cx, |be| be.calls.now.as_ref().unwrap().leg.clone()) }
+#[test]
+fn a_call_rings_and_is_answered() {
+    let (be, mut cx) = open(41);
+    be.update_in(cx, |be, _, _| { be.e.net = raftmates_core::engine::Net::Online; });
+    let (dm, me) = (room(&be, cx, ""), see(&be, cx, |be| be.me().unwrap()));
+    let her = see(&be, cx, |be| talks::other(be.s(), &be.s().rooms[&dm]).unwrap().id);
+    let now = date::now();
+    // An old call doesn't ring, a new one does, and it stops when she gives up.
+    cx = seated(&be, cx, dm, now - 90_000, &[(her, "her0", "")]);
+    assert!(see(&be, cx, |be| be.calls.ring.is_none()));
+    cx = seated(&be, cx, dm, now, &[]);
+    cx = seated(&be, cx, dm, now, &[(her, "her1", "")]);
+    assert!(see(&be, cx, |be| be.calls.ring.as_ref().is_some_and(|r| r.by == her)));
+    cx = seated(&be, cx, dm, now, &[]);
+    assert!(see(&be, cx, |be| be.calls.ring.is_none()));
+    // The next one is answered from the keyboard.
+    cx = seated(&be, cx, dm, now + 1, &[(her, "her2", "")]);
+    cx = keys(cx, "ctrl-shift-enter");
+    assert!(see(&be, cx, |be| be.calls.ring.is_none() && be.route == Route::Room(dm) && be.calls.now.as_ref().is_some_and(|n| n.room == dm)));
+    let mine = my_leg(&be, cx);
+    cx = seated(&be, cx, dm, now + 1, &[(her, "her2", "m"), (me, &mine, "")]);
+    assert_eq!(see(&be, cx, |be| be.calls.now.as_ref().unwrap().mates.len()), 2);
+    // Microphone, sound, hand: also while writing.
+    cx = write(cx, "xin chào");
+    cx = keys(cx, "ctrl-shift-m"); assert!(see(&be, cx, |be| be.calls.now.as_ref().unwrap().mute));
+    cx = keys(cx, "ctrl-shift-d"); assert!(see(&be, cx, |be| { let n = be.calls.now.as_ref().unwrap(); n.mute && n.deaf }));
+    // Listening again leaves the microphone as it was before.
+    cx = keys(cx, "ctrl-shift-d"); assert!(see(&be, cx, |be| { let n = be.calls.now.as_ref().unwrap(); n.mute && !n.deaf }));
+    cx = keys(cx, "ctrl-shift-d ctrl-shift-m"); assert!(see(&be, cx, |be| { let n = be.calls.now.as_ref().unwrap(); !n.mute && !n.deaf }));
+    cx = keys(cx, "ctrl-shift-h"); assert!(see(&be, cx, |be| { let n = be.calls.now.as_ref().unwrap(); n.hand && n.everyone(me).iter().any(|m| m.leg == mine && m.has('h')) }));
+    // It goes on elsewhere in the app, and the panel in the sidebar leads back.
+    cx = go(&be, cx, Route::Home);
+    assert!(see(&be, cx, |be| be.calls.now.is_some()));
+    cx = keys(cx, "ctrl-shift-e");
+    assert!(see(&be, cx, |be| be.calls.now.is_none()));
+    // Not now.
+    cx = seated(&be, cx, dm, now + 1, &[]);
+    cx = seated(&be, cx, dm, now + 2, &[(her, "her3", "")]);
+    cx = keys(cx, "ctrl-shift-backspace");
+    assert!(see(&be, cx, |be| be.calls.ring.is_none() && be.calls.now.is_none()));
+    // A second computer takes the call over.
+    be.update_in(cx, |be, w, cx| calls::join(be, dm, w, cx)); cx = rest(cx);
+    be.update_in(cx, |be, _, cx| calls::unseated(be, None, "moved", cx)); cx = rest(cx);
+    assert!(see(&be, cx, |be| be.calls.now.is_none() && be.toasts.iter().any(|t| t.text.contains("máy khác"))));
+    let _ = cx;
+}
+#[test]
+fn a_call_draws_in_every_shape() {
+    let (be, mut cx) = open(42);
+    be.update_in(cx, |be, _, _| { be.e.net = raftmates_core::engine::Net::Online; });
+    let r = room(&be, cx, "Xàm xí");
+    let (me, now) = (see(&be, cx, |be| be.me().unwrap()), date::now() - 3_700_000);
+    let l: Vec<Id> = (0..see(&be, cx, |be| query::people(be.s(), false).len() - 1)).map(|n| user(&be, cx, n)).collect();
+    // Others talk: a line above the chat, and their names in the sidebar.
+    cx = seated(&be, cx, r, now, &[(l[0], "a1", "s"), (l[1], "b1", "md")]);
+    cx = go(&be, cx, Route::Room(r));
+    let join = crate::ui::spot_of("t-more").unwrap();
+    assert!(see(&be, cx, |be| calls::of_room(be, r).is_some() && be.calls.now.is_none()));
+    let _ = join;
+    be.update_in(cx, |be, w, cx| calls::join(be, r, w, cx)); cx = rest(cx);
+    let mine = my_leg(&be, cx);
+    let legs = ["a1", "b1", "c1", "d1", "e1", "f1", "g1", "h1", "i1", "j1", "k1"];
+    for n in [1usize, 2, 4, 11] {
+        let mut who: Vec<(Id, &str, &str)> = legs[..n].iter().enumerate().map(|(i, k)| (l[i % l.len()], *k, ["s", "md", "c", "h", "", "ms"][i % 6])).collect();
+        who.push((me, &mine, ""));
+        cx = seated(&be, cx, r, now, &who);
+        assert_eq!(see(&be, cx, |be| be.calls.now.as_ref().unwrap().mates.len()), n + 1);
+        for (w, h) in [(1280., 820.), (760., 480.), (1920., 1080.)] {
+            cx.simulate_resize(size(px(w), px(h)));
+            for v in [View::Half, View::Whole, View::Full] {
+                be.update_in(cx, |be, w, cx| { calls::set_view(be, v, w, cx); if let Some(n) = &mut be.calls.now { n.speaking = ["a1".to_string()].into(); n.seen_by = ["b1".to_string()].into(); } cx.notify(); }); cx = rest(cx);
+                for big in [None, Some(("a1".to_string(), raftmates_call::wire::Kind::Screen)), Some(("b1".to_string(), raftmates_call::wire::Kind::Camera))] { be.update_in(cx, |be, _, cx| { if let Some(n) = &mut be.calls.now { n.big = big; } cx.notify(); }); cx = rest(cx); }
+            }
+            be.update_in(cx, |be, w, cx| { calls::set_view(be, View::Half, w, cx); if let Some(n) = &mut be.calls.now { n.big = None; } cx.notify(); }); cx = rest(cx);
+            for p in [Pop::React, Pop::Fun, Pop::Mate("a1".into())] { be.update_in(cx, |be, w, cx| calls::pop(be, p, "c-react".into(), w, cx)); cx = rest(cx); cx = keys(cx, "escape"); assert!(see(&be, cx, |be| be.calls.pop.is_none())); }
+        }
+    }
+    cx.simulate_resize(size(px(1280.), px(820.)));
+    // Looking at a screen: chosen by hand, along in the corner elsewhere, gone when it ends.
+    be.update_in(cx, |be, _, cx| calls::open_screen(be, "a1", true, cx)); cx = go(&be, cx, Route::All);
+    assert_eq!(see(&be, cx, |be| calls::floating(be).map(|f| f.0)), Some("a1".into()));
+    cx = seated(&be, cx, r, now, &[(l[0], "a1", ""), (l[1], "b1", ""), (me, &mine, "")]);
+    assert!(see(&be, cx, |be| calls::floating(be).is_none() && be.calls.now.as_ref().unwrap().open.is_empty()));
+    // An emoji flies on the stage. Too many at once are held back.
+    cx = go(&be, cx, Route::Room(r));
+    for _ in 0..30 { be.update_in(cx, |be, _, cx| calls::react(be, "🎉", cx)); }
+    cx.run_until_parked();
+    let rain = see(&be, cx, |be| be.calls.rain.clone());
+    let n = rain.read_with(cx, |r, _| r.count());
+    assert!((1..=10).contains(&n), "{n}");
+    // Louder or softer for me alone, and kept.
+    be.update_in(cx, |be, _, cx| calls::volume(be, "a1", l[0], Some(0.4), None, cx));
+    assert_eq!(see(&be, cx, |be| be.prefs.voice.heard[&l[0]]), (0.4, 1.));
+    be.update_in(cx, |be, _, cx| calls::volume(be, "a1", l[0], Some(1.), None, cx));
+    assert!(see(&be, cx, |be| be.prefs.voice.heard.is_empty()));
+    be.update_in(cx, |be, _, cx| calls::leave(be, true, cx));
+    cx = rest(cx);
+    // The settings, with both ways to speak.
+    for push in [false, true] { be.update_in(cx, |be, _, cx| { be.prefs.voice.o.mic.push = push; be.prefs.voice.o.mic.gate = push.then_some(-40.); cx.notify(); }); cx = go(&be, cx, Route::Settings(Tab::Voice)); cx = go(&be, cx, Route::Home); }
+    let _ = cx;
+}
+#[test]
+fn what_a_call_left_is_shown() {
+    let (be, mut cx) = open(43);
+    let r = room(&be, cx, "Xàm xí");
+    let (me, her) = (see(&be, cx, |be| be.me().unwrap()), user(&be, cx, 0));
+    let n = date::now();
+    let (c2, a) = hears(&be, cx, r, "linh", "📞 Cuộc gọi 2 phút, 2 người", serde_json::json!({"call": {"at": n - 125_000, "end": n, "who": [me, her], "missed": false}})); cx = c2;
+    let (c2, b) = hears(&be, cx, r, "linh", "📞 Cuộc gọi nhỡ", serde_json::json!({"call": {"at": n - 9000, "end": n, "who": [her], "missed": true}})); cx = c2;
+    cx = go(&be, cx, Route::Room(r));
+    assert!(see(&be, cx, |be| be.s().messages[&a].call.as_ref().is_some_and(|c| c.who.len() == 2 && !c.missed) && be.s().messages[&b].call.as_ref().is_some_and(|c| c.missed)));
+    let _ = cx;
 }

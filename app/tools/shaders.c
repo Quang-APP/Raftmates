@@ -6,8 +6,8 @@ typedef HRESULT (WINAPI *Fn)(LPCVOID, SIZE_T, LPCSTR, const D3D_SHADER_MACRO*, I
 int main(int c, char **v) {
   static char src[1 << 20]; FILE *f = fopen(v[1], "rb"); size_t n = fread(src, 1, sizeof src, f); fclose(f);
   Fn go = (Fn)(void*)GetProcAddress(LoadLibraryA(v[3]), "D3DCompile"); if (!go) { puts("no compiler"); return 1; }
-  const char *names[] = {"quad","opaque_quad","shadow","path_tile","underline","monochrome_sprite","subpixel_sprite","polychrome_sprite","art"}; /* art shares the vertices of quad */
-  for (int i = 0; i < 18; i++) { if (i == 16) continue; char e[80], o[400]; ID3DBlob *b = 0, *x = 0; int vs = i % 2 == 0;
+  const char *names[] = {"quad","opaque_quad","shadow","path_tile","underline","monochrome_sprite","subpixel_sprite","polychrome_sprite","art","film"}; /* art shares the vertices of quad */
+  for (int i = 0; i < 20; i++) { if (i == 16) continue; char e[80], o[400]; ID3DBlob *b = 0, *x = 0; int vs = i % 2 == 0;
     sprintf(e, "%s_%s", names[i / 2], vs ? "vertex" : "fragment");
     HRESULT h = go(src, n, 0, 0, 0, e, vs ? "vs_4_1" : "ps_4_1", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &b, &x);
     if (h < 0) { printf("%s: %08lx %s\n", e, h, x ? (char*)ID3D10Blob_GetBufferPointer(x) : ""); return 1; }

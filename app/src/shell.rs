@@ -79,6 +79,7 @@ pub fn empty(s: raft::Scene, title: impl Into<SharedString>, words: impl Into<Sh
 
 impl Be {
     pub fn shell(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        if self.filled() && let Some(s) = self.stage(window, cx) { return div().size_full().child(s); }
         let c = th();
         let slim = self.prefs.slim;
         let page = match self.route {
@@ -161,6 +162,7 @@ impl Be {
                 .when(self.can(), |d| d.child(btn("new", Look::Main).flex_1().h(px(34.)).child(ic(Icon::PLUS_BOLD, 13.)).child(t("New issue", "Tạo issue")).tooltip(tip(t("New issue", "Tạo issue"), "C")).on_click(cx.listener(|be, _, w, cx| crate::create::open(be, json!({}), w, cx)))))
                 .child(row().id("find").justify_center().h(px(34.)).when(self.can(), |d| d.w(px(36.))).when(!self.can(), |d| d.flex_1()).rounded(px(8.)).bg(c.side2).cursor_pointer().hover(move |s| s.bg(c.side3)).child(ic(Icon::MAGNIFYING_GLASS, 16.)).tooltip(tip(t("Search", "Tìm"), "Ctrl K")).on_click(cx.listener(|be, _, w, cx| menu::palette(be, w, cx)))))
             .child(scroller("side", &self.side_scroll, l))
+            .children(self.side_panel_call(cx))
             .child(row().id("me").relative().flex_none().mx(px(10.)).mt(px(6.)).gap(px(9.)).h(px(38.)).px(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(c.side2)).when(matches!(self.route, Route::Settings(_)), |d| d.bg(c.side3)).child(avatar(user.as_ref(), 24.)).child(line(user.as_ref().map_or(String::new(), |u| u.name.to_string())).flex_1().font_weight(FontWeight::MEDIUM)).child(dot(dot_c, 8.)).tooltip(tip(state, "")).on_click(cx.listener(|be, _, w, cx| be.go(Route::Settings(Tab::Me), w, cx))))
             .child(div().flex_none().h(px(raft::TALL)))
     }
@@ -188,11 +190,11 @@ impl Be {
         for x in &self.toasts {
             let id = x.id;
             let (bg, ink) = if x.bad { (c.bad, if c.dark { c.bg } else { white() }) } else if c.dark { (c.bg3, c.ink) } else { (c.ink, white()) };
-            let open = x.open;
+            let (open, at) = (x.open, x.at);
             l = l.child(row().id(("toast", id)).occlude().max_w(px(430.)).gap(px(10.)).pl(px(14.)).pr(px(8.)).min_h(px(40.)).py(px(7.)).rounded(px(11.)).bg(bg).text_color(ink).shadow_xl().text_size(px(13.))
                 .child(div().min_w_0().child(x.text.clone()))
                 .when(x.undo, |d| d.child(row().id("undo").flex_none().h(px(26.)).px(px(9.)).rounded(px(7.)).bg(ink.opacity(0.14)).cursor_pointer().font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(ink.opacity(0.25))).child(t("Undo", "Hoàn tác")).on_click(cx.listener(|be, _, _, cx| be.undo(cx)))))
-                .when_some(open, |d, i| d.child(row().id("open").flex_none().h(px(26.)).px(px(9.)).rounded(px(7.)).bg(ink.opacity(0.14)).cursor_pointer().font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(ink.opacity(0.25))).child(t("Open", "Mở")).on_click(cx.listener(move |be, _, w, cx| { be.toasts.retain(|x| x.id != id); let r = be.place_of(i); be.go(r, w, cx); }))))
+                .when_some(open, |d, i| d.child(row().id("open").flex_none().h(px(26.)).px(px(9.)).rounded(px(7.)).bg(ink.opacity(0.14)).cursor_pointer().font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(ink.opacity(0.25))).child(t("Open", "Mở")).on_click(cx.listener(move |be, _, w, cx| { be.toasts.retain(|x| x.id != id); let r = be.place_of(i); be.go(r, w, cx); if let Some(c) = at { crate::issue::aim(be, c, cx); } }))))
                 .child(row().id("x").flex_none().justify_center().size(px(24.)).rounded(px(6.)).cursor_pointer().opacity(0.6).hover(|s| s.opacity(1.)).child(ic(Icon::X, 12.)).on_click(cx.listener(move |be, _, _, cx| { be.toasts.retain(|x| x.id != id); cx.notify(); })))
                 .with_animation(("toast-in", id), anim(SLOW), |d, x| d.opacity(out(x)).mb(px((back(x) - 1.) * 18.))));
         }

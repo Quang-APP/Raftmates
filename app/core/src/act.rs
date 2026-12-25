@@ -141,6 +141,8 @@ pub fn comment(s: &Store, issue: Id, body: &str, parent: Option<Id>) -> (Id, Ste
     (id, Step::one("comment.create", json!({"id": id, "issueId": issue, "parentId": parent, "body": body}), vec![Patch::put("comment", id, put), Patch::set("issue", issue, json!({"commentCount": n + 1}))]))
 }
 pub fn edit_comment(c: &Comment, body: &str) -> Step { let b = body.trim_end(); Step::one("comment.update", json!({"id": c.id, "body": b}), vec![Patch::set("comment", c.id, json!({"body": b, "editedAt": date::now()}))]) }
+/// Settles a talk, or opens it again.
+pub fn close_comment(s: &Store, c: &Comment, on: bool) -> Step { Step::one("comment.close", json!({"id": c.id, "on": on}), vec![Patch::set("comment", c.id, json!({"closedAt": on.then(date::now), "closedBy": s.me.filter(|_| on)}))]) }
 pub fn delete_comment(s: &Store, c: &Comment) -> Step {
     let mut p = vec![Patch::del("comment", c.id)];
     p.extend(s.comments.values().filter(|x| x.parent_id == Some(c.id)).map(|x| Patch::del("comment", x.id)));

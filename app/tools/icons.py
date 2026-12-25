@@ -70,6 +70,8 @@ for name, at in names:
         if n.endswith("-" + s): n, style = n[:-len(s) - 1], s
     f = f"{core}/raw/{style}/{n}{'' if style == 'regular' else '-' + style}.svg"
     if style == "fill": f = f"{core}/assets/fill/{n}-fill.svg"
+    # Without its lines at hand an icon moves as a whole, from the outline that the font has.
+    if not os.path.exists(f): f = f"{core}/assets/{style}/{n}{'' if style == 'regular' else '-' + style}.svg"
     v = parts(f); assert 0 < len(v) < 30, (name, len(v))
     blob += struct.pack("<IB", int(at, 16), len(v))
     for line, wide, runs in v:

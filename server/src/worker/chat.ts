@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { docIds, docText, isEmptyDoc } from "../shared/doc";
-import type { FileMeta, Glimpse, Message, Poll, Room, Seat } from "../shared/model";
-import { EVERYONE, ID_RE, MAX_MESSAGE, MAX_PINS, MAX_ROOMS, fold, mix } from "../shared/model";
+import type { CallLog, FileMeta, Glimpse, Message, Poll, Room, Seat } from "../shared/model";
+import { EVERYONE, ID_RE, MAX_MESSAGE, MAX_PINS, MAX_ROOMS, fold, mix, newId } from "../shared/model";
 import type { Db } from "./db";
 import { type Ctx, OPS, atLeast, checkUser, doc, fresh, id, idN, name, need, notify, obj, op, react, setSearch, text } from "./ops";
 import { Err } from "./util";
@@ -20,11 +20,12 @@ const POLL = z.object({
   q: z.string(), opts: z.array(z.object({ id: key, text: z.string(), by: z.string().nullable() })).max(OPTIONS), multi: z.boolean(), anon: z.boolean(), add: z.boolean(), ends: z.number().nullable(), closed: z.number().nullable(),
   votes: z.record(z.string(), z.array(z.string())),
 });
+const CALL = z.object({ at: z.number(), end: z.number(), who: z.array(z.string()).max(60), missed: z.boolean() });
 /** Whether a row of a backup has the right things in its boxes. */
 export function wellMade(m: "room" | "message" | "seat", v: any): boolean {
   if (m === "seat") return level.safeParse(v.level).success;
   if (m === "room") return ["room", "dm"].includes(v.kind) && (v.memberIds === null || z.array(z.string()).safeParse(v.memberIds).success) && z.array(GLIMPSE).safeParse(v.pins).success && (v.last === null || GLIMPSE.safeParse(v.last).success);
-  return (v.poll === null || POLL.safeParse(v.poll).success) && (v.quote === null || GLIMPSE.safeParse(v.quote).success) && Array.isArray(v.files) && v.files.every((f: any) => typeof f?.id === "string");
+  return (v.poll === null || POLL.safeParse(v.poll).success) && (v.call == null || CALL.safeParse(v.call).success) && (v.quote === null || GLIMPSE.safeParse(v.quote).success) && Array.isArray(v.files) && v.files.every((f: any) => typeof f?.id === "string");
 }
 
 /** A room this person can see. For anyone else it isn't there at all. */
@@ -69,6 +70,16 @@ function call(c: Ctx, r: Room, m: Message, was: string[] = []) {
   if (m.quote?.u && !was.length && !m.editedAt) put(m.quote.u, "reply");
   if (all) for (const u of c.db.list("user", `WHERE active=1`)) put(u.id, "everyone");
   for (const [u, why] of who) if (seat(c, r, u).level !== "none") notify(c, u, r.id, "chat", { messageId: m.id, n: m.n, snippet: g.text, k: g.k, why });
+}
+
+/** What a call leaves in its room. The words are for apps that don't know of calls yet, and for the search. */
+export function logged(c: Ctx, r: Room, call: CallLog) {
+  const min = Math.floor((call.end - call.at) / 60_000), long = min >= 60 ? `${Math.floor(min / 60)} giờ ${min % 60} phút` : min ? `${min} phút` : `${Math.round((call.end - call.at) / 1000)} giây`;
+  const m: Message = { id: newId(), roomId: r.id, n: r.n + 1, userId: c.user!.id, body: call.missed ? "📞 Cuộc gọi nhỡ" : `📞 Cuộc gọi ${long}, ${call.who.length} người`, replyTo: null, quote: null, files: [], fwd: null, poll: null, createdAt: c.now, editedAt: null, deletedAt: null, reactions: {}, via: null, call };
+  c.db.put("message", m);
+  c.db.patch("room", r, { n: m.n, lastAt: c.now, last: glimpse(m) });
+  // Whoever was there has nothing new to read.
+  for (const u of call.who) { const s = seat(c, r, u); if (s.read === m.n - 1) c.db.put("seat", { ...s, read: m.n }); }
 }
 
 const poll = obj({
@@ -147,7 +158,7 @@ Object.assign(OPS, {
     if (q && q.roomId !== r.id) throw new Err(400, "bad_parent");
     const m: Message = {
       id: a.id, roomId: r.id, n: r.n + 1, userId: c.user!.id, body: s, replyTo: q?.id ?? null, quote: q && !q.deletedAt ? glimpse(q) : null, files: files(c, r, s), fwd: a.fwd && c.db.get("user", a.fwd) ? a.fwd : null,
-      poll: a.poll ? { ...a.poll, opts: a.poll.opts.map((o) => ({ ...o, by: null })), closed: null, votes: {} } : null, createdAt: c.now, editedAt: null, deletedAt: null, reactions: {}, via: c.via ?? null,
+      poll: a.poll ? { ...a.poll, opts: a.poll.opts.map((o) => ({ ...o, by: null })), closed: null, votes: {} } : null, createdAt: c.now, editedAt: null, deletedAt: null, reactions: {}, via: c.via ?? null, call: null,
     };
     c.db.put("message", m);
     c.db.patch("room", r, { n: m.n, lastAt: c.now, last: glimpse(m) });
@@ -155,7 +166,7 @@ Object.assign(OPS, {
   }),
   "message.edit": op("viewer", obj({ id, body }), (c, a) => {
     const [m, r] = said(c, a.id), s = a.body as string;
-    if (!mine(c, m.userId)) throw new Err(403, "forbidden", "Only the writer can edit a message");
+    if (!mine(c, m.userId) || m.call) throw new Err(403, "forbidden", "Only the writer can edit a message");
     if (isEmptyDoc(s) && !m.poll) throw new Err(400, "empty", "Write something first");
     if (s === m.body) return;
     const was = docIds(m.body, "mention");
@@ -167,7 +178,7 @@ Object.assign(OPS, {
     const [m, r] = said(c, a.id);
     if (!mine(c, m.userId) && !atLeast(c, "admin")) throw new Err(403, "forbidden", "Only the writer or an admin can delete a message");
     for (const f of m.files) c.db.run(`UPDATE file SET issueId=NULL, deletedAt=? WHERE id IN (?,?) AND issueId=? AND deletedAt IS NULL`, c.now, f.id, f.thumbId, r.id);
-    c.db.patch("message", m, { body: "", deletedAt: c.now, reactions: {}, files: [], poll: null, quote: null, replyTo: null, fwd: null });
+    c.db.patch("message", m, { body: "", deletedAt: c.now, reactions: {}, files: [], poll: null, quote: null, replyTo: null, fwd: null, call: null });
     again(c, m, r);
     for (const n of c.db.list("notification", `WHERE issueId=? AND kind='chat'`, r.id)) if (n.data.messageId === m.id) c.db.del("notification", n);
   }),
