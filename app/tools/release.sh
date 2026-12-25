@@ -12,6 +12,9 @@ mkdir -p "$out"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 python3 tools/licenses.py . "$tmp/licenses.txt"
+# Both at the same time: the last step of each keeps only one core busy.
+win=
+if [ "$what" != linux ]; then ./win.sh build --release --locked & win=$!; fi
 if [ "$what" != windows ]; then
     cargo build --release --locked
     mkdir "$tmp/raftmates"
@@ -22,7 +25,7 @@ if [ "$what" != windows ]; then
     tar -C "$tmp" --owner=0 --group=0 -c raftmates be | gzip -9n > "$out/raftmates-linux-x86_64.tar.gz"
 fi
 if [ "$what" != linux ]; then
-    ./win.sh build --release --locked
+    wait "$win"
     makensis -V2 -DVERSION="$version" -DEXE="$PWD/target-win/x86_64-pc-windows-gnu/release/raftmates.exe" -DLICENSES="$tmp/licenses.txt" -DOUT="$PWD/$out/Raftmates-Setup.exe" packaging/raftmates.nsi
 fi
 python3 - "$out" "$version" <<'P'
