@@ -52,6 +52,8 @@ pub enum Notice {
     Calls,
     /// Another machine in my call wants to be found.
     Signal { from: String, d: String },
+    /// Packets of my call that the server handed on, since the networks keep the machines apart.
+    Passed(Vec<u8>),
     /// Somebody won't come to a call.
     Nay { room: Id, user: Id },
     /// I sit in a call somewhere else now, or was not let in: why.
@@ -79,6 +81,8 @@ pub struct Engine {
     pub net: Net,
     pub people: Vec<Person>,
     pub calls: Vec<Calling>,
+    /// Whether the server hands on packets of calls: not known, or an older server; and not once the day's share is used up.
+    pub pass: Option<bool>,
     /// My own place in a call: room, leg, what I have on, and when and by whom it was begun as far as I know.
     seat: Option<(Id, String, String, Option<(i64, Id)>)>,
     /// Issues being read from the server right now.
@@ -112,7 +116,7 @@ impl Engine {
     pub fn open(dir: PathBuf) -> (Engine, Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
         let mut e = Engine {
-            store: Store::default(), phase: Phase::Out, net: Net::Connecting, people: vec![], calls: vec![], seat: None, loading: vec![], paging: vec![], http: None, dir, writer: disk::Writer::new(), tx, socket: None, turn: 0, line: 0, tries: 0, sending: false, resend: false,
+            store: Store::default(), phase: Phase::Out, net: Net::Connecting, people: vec![], calls: vec![], pass: None, seat: None, loading: vec![], paging: vec![], http: None, dir, writer: disk::Writer::new(), tx, socket: None, turn: 0, line: 0, tries: 0, sending: false, resend: false,
             saving: false, build: None, place: (None, false), waiters: vec![], undo: vec![], redo: vec![], alone: false,
         };
         if let Some(s) = disk::load::<Saved>(&e.dir.join("session.json")) && let Some(key) = disk::unseal(&s.key).and_then(|k| String::from_utf8(k).ok()) {
@@ -211,6 +215,8 @@ impl Engine {
     }
     pub fn rise(&mut self) { if self.seat.take().is_some() && let Some(s) = &self.socket { s.send(json!({"t": "call", "room": null}).to_string()); } }
     pub fn signal(&self, to: &str, d: &str) { if let Some(s) = &self.socket { s.send(json!({"t": "sig", "to": to, "d": d}).to_string()); } }
+    /// Packets for members of my call that can't be reached directly.
+    pub fn pass(&self, b: Vec<u8>) { if self.pass == Some(true) && self.net == Net::Online && let Some(s) = &self.socket { s.send_fast(b); } }
     pub fn refuse(&self, room: Id) { if let Some(s) = &self.socket { s.send(json!({"t": "nay", "room": room}).to_string()); } }
     /// Tells the others what I'm looking at.
     pub fn at(&mut self, issue: Option<Id>, edit: bool) {
@@ -276,6 +282,7 @@ impl Engine {
                 if code == 4001 || self.tries > 0 { if code == 4001 { self.tries = 0; } self.tries += 1; self.check_later(); } else { self.tries += 1; let l = self.line; self.later(self.backoff(30_000), Event::Retry(l)); }
                 vec![]
             }
+            News::Bytes(b) => vec![Notice::Passed(b)],
             News::Text(s) => {
                 let Ok(m) = serde_json::from_str::<Value>(&s) else { return vec![] };
                 let mut out = vec![];
@@ -302,6 +309,7 @@ impl Engine {
                     }
                     Some("presence") => self.people = serde_json::from_value(m["people"].clone()).unwrap_or_default(),
                     Some("calls") => {
+                        self.pass = m["pass"].as_bool();
                         self.calls = serde_json::from_value(m["calls"].clone()).unwrap_or_default();
                         if let Some(s) = &mut self.seat && let Some(c) = self.calls.iter().find(|c| c.room == s.0) { s.3 = Some((c.at, c.by)); }
                         out.push(Notice::Calls);

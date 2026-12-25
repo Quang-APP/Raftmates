@@ -8,14 +8,28 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 type Lines = Arc<Mutex<HashMap<Leg, Line>>>;
-struct Room { lines: Lines, seen: Arc<Mutex<Vec<(Leg, Instant, Out)>>>, setup: Setup }
+struct Room { /** What a line to the server carries, in kb/s. */ narrow: f64, passes: Arc<Mutex<Vec<(Instant, Leg, usize)>>>, lines: Lines, seen: Arc<Mutex<Vec<(Leg, Instant, Out)>>>, setup: Setup }
 impl Room {
-    fn new(rough: Option<Rough>) -> Room { Room { lines: Default::default(), seen: Default::default(), setup: Setup { me: String::new(), stun: vec![], own: true, rough, walls: Default::default() } } }
+    fn new(rough: Option<Rough>) -> Room { Room { narrow: 1e6, passes: Default::default(), lines: Default::default(), seen: Default::default(), setup: Setup { me: String::new(), stun: vec![], own: true, rough, walls: Default::default() } } }
     fn wall(&self, a: &str, b: &str) { self.setup.walls.lock().unwrap().insert((a.into(), b.into())); }
     fn join(&self, me: &str) {
-        let (lines, seen, name) = (self.lines.clone(), self.seen.clone(), me.to_string());
+        let (narrow, free) = (self.narrow, Mutex::new(Instant::now()));
+        let (lines, seen, name, passes) = (self.lines.clone(), self.seen.clone(), me.to_string(), self.passes.clone());
         let l = start(Setup { me: me.into(), ..self.setup.clone() }, Arc::new(move |o| {
             if let Out::Signal { to, d } = &o { let l = lines.lock().unwrap().get(to).cloned(); if let Some(l) = l { l.send(Cmd::Signal { from: name.clone(), d: d.clone() }); } return; }
+            // The server's part: each bundle is taken apart and goes on with the name of who sent it, 30 ms later.
+            if let Out::Pass(d) = &o {
+                passes.lock().unwrap().push((Instant::now(), name.clone(), d.len()));
+                // As the app's connection does it: what would wait longer than this is thrown away.
+                let wait = { let (mut f, now) = (free.lock().unwrap(), Instant::now()); if *f > now + Duration::from_millis(600) { return; } *f = (*f).max(now) + Duration::from_secs_f64(d.len() as f64 * 0.008 / narrow); *f - now + Duration::from_millis(30) };
+                for (to, packets) in open_bag(d) {
+                    let mut b = Bag::default();
+                    for p in packets { b.put(&name, p); }
+                    let (l, d) = (lines.lock().unwrap().get(to).cloned(), b.close());
+                    if let Some(l) = l { std::thread::spawn(move || { std::thread::sleep(wait); l.send(Cmd::Passed(d)); }); }
+                }
+                return;
+            }
             seen.lock().unwrap().push((name.clone(), Instant::now(), o));
         }));
         self.lines.lock().unwrap().insert(me.into(), l);
@@ -145,4 +159,68 @@ fn comes_back_after_the_line_was_gone() {
     r.join("b");
     r.wait("b to be heard again", 12, |s| s.iter().filter(|(l, _, o)| l == "b" && matches!(o, Out::Link { leg, link: Link::Direct } if leg == "a")).count() >= 2);
     r.linked("a", "b", Link::Direct, 5);
+}
+
+/// How many bundles a second, over the last while.
+fn pace(r: &Room, last: Duration) -> f32 { let t = Instant::now() - last; r.passes.lock().unwrap().iter().filter(|x| x.0 > t).count() as f32 / last.as_secs_f32() }
+
+#[test]
+fn two_alone_behind_strict_networks_talk_through_the_server() {
+    let r = Room::new(None);
+    r.wall("a", "b");
+    for w in ["a", "b"] { r.join(w); }
+    // An older server: nothing to be done, and nothing is sent there.
+    std::thread::sleep(Duration::from_millis(2500));
+    assert!(r.passes.lock().unwrap().is_empty());
+    for w in ["a", "b"] { r.line(w).send(Cmd::Pass(true)); }
+    let t = r.linked("a", "b", Link::Server, 6);
+    r.linked("b", "a", Link::Server, 3);
+    println!("through the server after {t:?}, {} bundles", r.passes.lock().unwrap().len());
+    std::thread::sleep(Duration::from_secs(8));
+    let quiet = pace(&r, Duration::from_secs(5));
+    for n in 0..400u64 { r.line("a").send(Cmd::Sound { tv: false, time: n * 960, data: vec![n as u8; 120] }); std::thread::sleep(Duration::from_millis(20)); }
+    let talk = pace(&r, Duration::from_secs(6));
+    r.wait("sound through the server", 3, |s| s.iter().filter(|(l, _, o)| l == "b" && matches!(o, Out::Sound { leg, .. } if leg == "a")).count() >= 398);
+    r.line("b").send(Cmd::Watch { leg: "a".into(), screen: true, camera: false, height: 1080 });
+    r.wait("the watcher", 3, |s| s.iter().any(|(l, _, o)| l == "a" && matches!(o, Out::Watched { leg, screen: true, .. } if leg == "b")));
+    let n = film(&r.line("a"), Kind::Screen, 10.0, 20);
+    let show = pace(&r, Duration::from_secs(6));
+    std::thread::sleep(Duration::from_millis(500));
+    let s = r.seen.lock().unwrap();
+    let pics = s.iter().filter(|(l, _, o)| l == "b" && matches!(o, Out::Picture { whole: true, .. })).count();
+    for (l, _, o) in s.iter() { if let Out::Health { .. } = o { println!("{l} {o:?}"); } }
+    println!("bundles a second: {quiet} quiet, {talk} with one talking, {show} with a screen; {pics} of {n} pictures at {} kb/s", r.line("a").screen.kbps.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(quiet < 5.0 && talk < 16.0 && show < 30.0, "too much for a day");
+    assert!(pics as u32 > n * 7 / 10);
+    drop(s);
+    // The day's share is used up: that is said at once. With the next day it goes on.
+    for w in ["a", "b"] { r.line(w).send(Cmd::Pass(false)); }
+    r.linked("a", "b", Link::Lost, 1);
+    let was = r.passes.lock().unwrap().len();
+    std::thread::sleep(Duration::from_secs(2));
+    assert_eq!(was, r.passes.lock().unwrap().len());
+    for w in ["a", "b"] { r.line(w).send(Cmd::Pass(true)); }
+    r.linked("a", "b", Link::Server, 15);
+}
+
+#[test]
+fn a_narrow_way_through_the_server_keeps_the_voice() {
+    let mut r = Room::new(None);
+    r.narrow = 500.0;
+    r.wall("a", "b");
+    for w in ["a", "b"] { r.join(w); r.line(w).send(Cmd::Pass(true)); }
+    r.linked("a", "b", Link::Server, 6);
+    r.line("b").send(Cmd::Watch { leg: "a".into(), screen: true, camera: false, height: 1080 });
+    r.wait("the watcher", 3, |s| s.iter().any(|(l, _, o)| l == "a" && matches!(o, Out::Watched { leg, screen: true, .. } if leg == "b")));
+    let l = r.line("a");
+    let voice = std::thread::spawn({ let l = l.clone(); move || for n in 0..1000u64 { l.send(Cmd::Sound { tv: false, time: n * 960, data: vec![n as u8; 80] }); std::thread::sleep(Duration::from_millis(20)); } });
+    let n = film(&l, Kind::Screen, 20.0, 15);
+    voice.join().unwrap();
+    std::thread::sleep(Duration::from_millis(900));
+    let s = r.seen.lock().unwrap();
+    let pics = s.iter().filter(|(l, _, o)| l == "b" && matches!(o, Out::Picture { whole: true, .. })).count();
+    let voice = s.iter().filter(|(l, _, o)| l == "b" && matches!(o, Out::Sound { .. })).count();
+    for (l, _, o) in s.iter() { if let Out::Health { .. } = o && l == "a" { println!("{l} {o:?}"); } }
+    println!("{n} pictures made, {pics} whole; {voice} of 1000 voice packets; {} kb/s", l.screen.kbps.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(voice > 900 && pics > 100);
 }

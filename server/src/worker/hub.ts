@@ -18,6 +18,8 @@ import { SNAPSHOT_MODELS, readSnapshot } from "./snapshot";
 const HOUR = 3_600_000, DAY = 86_400_000, SESSION_DAYS = 60, NEVER = 253_402_300_799_000;
 const HANDLE = /^[a-z0-9][a-z0-9._-]{1,23}$/;
 const COMMON = new Set(["password12", "password123", "1234567890", "12345678910", "qwertyuiop", "qwerty12345", "matkhau123", "matkhau1234", "0123456789", "0987654321", "iloveyou123", "abcdefghij", "1111111111", "0000000000", "passwordpassword"]);
+/** What one member may have handed on: the size of a bundle, how many in a second, and bytes in a second. */
+const PASS_SIZE = 300_000, PASS_PACE = 40, PASS_SPEED = 600_000;
 interface Sock { u: string; s: string; issue: string | null; edit: boolean; call?: Seated | null }
 /** Somebody's place in a call. All who sit in it know when it began, who began it and who was there and left, so nothing has to be written down. */
 interface Seated { room: string; leg: string; f: string; at: number; by: string; past: string[]; since: number }
@@ -33,6 +35,11 @@ export class Hub extends DurableObject<Env> {
   private pace = new Pace();
   /** How long a broken line may take to come back before its call counts as over. */
   callWait = 20_000;
+  /**
+   * How many bundles of calls may pass here in a day. Cloudflare's free plan stops everything for the day after 100,000 requests. It says that
+   * twenty messages count as one, but not clearly whether for the free plan too, so this takes them as whole ones and leaves the rest to the app.
+   */
+  passMost = 60_000;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -515,7 +522,8 @@ export class Hub extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: client });
   }
   async webSocketMessage(ws: WebSocket, data: string | ArrayBuffer) {
-    if (typeof data !== "string" || data.length > 16_000) return ws.close(1009, "too large");
+    if (typeof data !== "string") return this.pass(ws, new Uint8Array(data));
+    if (data.length > 16_000) return ws.close(1009, "too large");
     let m: any;
     try { m = JSON.parse(data); } catch { /* answered below */ }
     if (data.length > 2000 && m?.t !== "sig") return ws.close(1009, "too large");
@@ -567,7 +575,8 @@ export class Hub extends DurableObject<Env> {
   }
 
   // ==== calls ======================================================================================================
-  // The server only knows who sits where. Voices and pictures never pass through it, so a call costs nothing here.
+  // The server only knows who sits where. Voices and pictures go from machine to machine, so a call costs nothing here. Only where two
+  // networks keep their machines apart are packets handed on, see pass().
   private seated(but?: WebSocket) { return this.ctx.getWebSockets().flatMap((ws) => { const a = ws !== but && ws.readyState === 1 ? (ws.deserializeAttachment() as Sock | null) : null; return a?.call ? [{ ws, a: a as Sock & { call: Seated } }] : []; }); }
   private sit(ws: WebSocket, a: Sock, m: any) {
     if (m.room === null) { if (a.call) { this.rise(ws, a, true); this.tellCalls(); } return; }
@@ -624,14 +633,58 @@ export class Hub extends DurableObject<Env> {
       c.who.push({ u: a.u, leg: a.call.leg, f: a.call.f });
       calls.set(r.id, c);
     }
-    const seen = new Map<string, string>();
+    const seen = new Map<string, string>(), pass = this.passLeft() > 0;
     for (const w of to ?? this.ctx.getWebSockets()) {
       const b = w.deserializeAttachment() as Sock | null;
       if (!b || w.readyState !== 1) continue;
       let msg = seen.get(b.u);
-      if (!msg) seen.set(b.u, (msg = JSON.stringify({ t: "calls", calls: [...calls.values()].filter((c) => this.db.visible("room", this.db.get("room", c.room)!, b.u)) })));
+      if (!msg) seen.set(b.u, (msg = JSON.stringify({ t: "calls", pass, calls: [...calls.values()].filter((c) => this.db.visible("room", this.db.get("room", c.room)!, b.u)) })));
       try { w.send(msg); } catch { /* closing */ }
     }
+  }
+  private passed = 0;
+  private spent = { day: "", n: 0 };
+  private passes = new WeakMap<WebSocket, { at: number; n: number; size: number }>();
+  /** How many more bundles may be handed on today. */
+  private passLeft() {
+    const day = this.today();
+    if (this.spent.day !== day) { if (this.spent.day) this.passed = 0; this.spent = { day, n: JSON.parse(this.db.meta(day) ?? "{}").passed ?? 0 }; }
+    return this.passMost - this.spent.n - this.passed;
+  }
+  /**
+   * Hands packets on between two members whose networks let nothing through between them. The packets are locked for the other end, so
+   * nothing can be heard or seen here. A bundle is a 1, then for each member it is for: the length of the leg, the leg, four bytes with the
+   * length of what follows, and that. It arrives the same way, with the leg it came from.
+   */
+  private pass(ws: WebSocket, b: Uint8Array) {
+    if (b.length > PASS_SIZE) return ws.close(1009, "too large");
+    const a = ws.deserializeAttachment() as Sock;
+    if (!a.call || b[0] !== 1) return;
+    const now = Date.now();
+    let p = this.passes.get(ws);
+    if (!p || now - p.at >= 1000) this.passes.set(ws, (p = { at: now, n: 0, size: 0 }));
+    // Whoever hasn't heard yet that today's share is used up hears it again.
+    if (this.passLeft() <= 0) { if (!p.n++) this.tellCalls([ws]); return; }
+    if (++p.n > PASS_PACE || (p.size += b.length) > PASS_SPEED) return;
+    this.passed++;
+    const left = this.passLeft(), room = a.call.room, me = new TextEncoder().encode(a.call.leg);
+    const there = new Map(this.seated().filter((x) => x.a.call.room === room && x.ws !== ws).map((x) => [x.a.call.leg, x.ws]));
+    for (let i = 1; i < b.length;) {
+      const n = b[i], end = i + 1 + n + 4;
+      if (!n || end > b.length) break;
+      const size = new DataView(b.buffer, b.byteOffset + i + 1 + n, 4).getUint32(0);
+      if (end + size > b.length) break;
+      const to = there.get(new TextDecoder().decode(b.subarray(i + 1, i + 1 + n)));
+      if (to) {
+        const m = new Uint8Array(2 + me.length + 4 + size);
+        m[0] = 1; m[1] = me.length; m.set(me, 2); m.set(b.subarray(i + 1 + n, end + size), 2 + me.length);
+        try { to.send(m); } catch { /* closing */ }
+      }
+      i = end + size;
+    }
+    // Written down now and then: this object may be put away and forget.
+    if (this.passed >= 500 || left <= 0) this.keepUsage();
+    if (left <= 0) this.tellCalls();
   }
   private presence(gone?: WebSocket) {
     const socks = this.ctx.getWebSockets().filter((w) => w !== gone && w.readyState === 1);
@@ -746,7 +799,7 @@ export class Hub extends DurableObject<Env> {
       used: this.used(), cap: STORAGE_CAP, database: this.ctx.storage.sql.databaseSize, by, deleted: del,
       saved: db.one<{ s: number | null }>(`SELECT SUM(originalSize - size) s FROM file WHERE originalSize > size`)!.s ?? 0,
       largest: admin ? db.list("file", `WHERE deletedAt IS NULL AND ready=1 AND kind NOT IN ('thumb','avatar','emoji') ORDER BY size DESC LIMIT 40`).filter((f) => db.visible("file", f, admin)).slice(0, 12) : [],
-      today: this.usageToday(),
+      today: this.usageToday(), passMost: this.passMost,
     };
   }
   /** Removes the bytes of files deleted 35 days ago (longer than any backup lives), or all deleted files when asked. */
@@ -896,13 +949,15 @@ export class Hub extends DurableObject<Env> {
   private today() { return "usage:" + new Date().toISOString().slice(0, 10); }
   private usageToday() {
     const u = this.db.usage, s = JSON.parse(this.db.meta(this.today()) ?? "{}");
-    return { read: (s.read ?? 0) + u.read, written: (s.written ?? 0) + u.written, requests: (s.requests ?? 0) + u.requests };
+    return { read: (s.read ?? 0) + u.read, written: (s.written ?? 0) + u.written, requests: (s.requests ?? 0) + u.requests, passed: (s.passed ?? 0) + this.passed };
   }
-  private flushUsage() {
-    if (Date.now() - this.flushed < 300_000) return;
+  private flushUsage() { if (Date.now() - this.flushed >= 300_000) this.keepUsage(); }
+  private keepUsage() {
     this.flushed = Date.now();
     const t = this.usageToday(), k = this.today();
     this.db.usage = { read: 0, written: 0, requests: 0 };
+    this.spent = { day: k, n: t.passed };
+    this.passed = 0;
     this.db.run(`DELETE FROM meta WHERE k LIKE 'usage:%' AND k<>?`, k);
     this.db.setMeta(k, JSON.stringify(t));
   }

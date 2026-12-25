@@ -9,6 +9,7 @@ export class Hub extends RealHub {
     if (u.pathname === "/api/__test/alarm") { await this.alarm(); return new Response("ok"); }
     if (u.pathname === "/api/__test/sql") return Response.json(this.db.all(await req.text()));
     if (u.pathname === "/api/__test/usage") { const r = Response.json(this.db.usage); this.db.usage = { read: 0, written: 0, requests: 0 }; return r; }
+    if (u.pathname === "/api/__test/pass") { this.passMost = Number(await req.text()); return new Response("ok"); }
     // A web of made-up pages: { address: [status, headers, words or base64 bytes] }. What is not in it does not exist.
     if (u.pathname === "/api/__test/net") {
       const web = await req.json<Record<string, [number, Record<string, string>, string]>>(), asked: string[] = [];

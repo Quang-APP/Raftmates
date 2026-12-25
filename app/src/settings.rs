@@ -385,7 +385,7 @@ impl Be {
         }
         let t2 = &s["today"];
         let bar = |l: &'static str, v: i64, max: i64| col().flex_1().gap(px(5.)).child(row().text_size(px(12.5)).child(div().flex_1().text_color(c.ink2).child(l)).child(div().text_color(c.ink3).child(format!("{}%", v * 100 / max)))).child(meter(v as f32 / max as f32, if v * 10 > max * 8 { c.bad } else { c.water }, 6.)).child(div().text_size(px(12.)).text_color(c.ink3).child(format!("{} / {}", lang::number(v), lang::number(max))));
-        d.child(part(t("Today's free allowance", "Mức miễn phí hôm nay"), t("An estimate counted by the app itself. It starts again at 7:00 AM Vietnam time.", "Số ước tính do app tự đếm. Đếm lại từ 7 giờ sáng."), None).child(row().gap(px(20.)).child(bar(t("Requests", "Lượt gọi"), n(&t2["requests"]), 100_000)).child(bar(t("Rows read", "Dòng đọc"), n(&t2["read"]), 5_000_000)).child(bar(t("Rows written", "Dòng ghi"), n(&t2["written"]), 100_000))))
+        d.child(part(t("Today's free allowance", "Mức miễn phí hôm nay"), t("An estimate counted by the app itself. It starts again at 7:00 AM Vietnam time.", "Số ước tính do app tự đếm. Đếm lại từ 7 giờ sáng."), None).child(row().gap(px(20.)).child(bar(t("Requests", "Lượt gọi"), n(&t2["requests"]), 100_000)).child(bar(t("Rows read", "Dòng đọc"), n(&t2["read"]), 5_000_000)).child(bar(t("Rows written", "Dòng ghi"), n(&t2["written"]), 100_000)).when(n(&t2["passed"]) > 0, |d| d.child(bar(t("Calls through the server", "Cuộc gọi qua máy chủ"), n(&t2["passed"]), n(&s["passMost"]).max(1))))))
     }
     fn set_backup(&self, cx: &mut Context<Self>) -> Div {
         let c = th();

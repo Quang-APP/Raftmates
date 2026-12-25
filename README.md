@@ -130,7 +130,11 @@ Mở một nhóm chat hoặc tin nhắn riêng rồi bấm nút điện thoại 
 
 Phím tắt, dùng được cả lúc đang gõ: `Ctrl Shift M` tắt mở mic, `D` tắt mở tiếng, `V` camera, `S` share màn hình, `H` giơ tay, `E` rời cuộc gọi.
 
-Tiếng và hình đi thẳng từ máy này sang máy kia, có mã hóa. Máy chủ của nhóm chỉ giúp các máy tìm thấy nhau nên không tốn thêm đồng nào. Đổi lại, người share gửi hình cho từng người xem: 5 người xem màn hình 1080p thì cần khoảng 10 tới 15 Mbps chiều tải lên, mạng yếu hơn thì app tự giảm nét. Hai máy không nối thẳng được với nhau thì app nhờ máy của một người khác trong cuộc gọi chuyển giúp. Nếu chỉ có hai người và cả hai mạng đều chặn thì cuộc gọi không nối được, lúc đó một người đổi sang mạng khác, ví dụ phát từ điện thoại.
+Tiếng và hình đi thẳng từ máy này sang máy kia, có mã hóa. Máy chủ của nhóm chỉ giúp các máy tìm thấy nhau nên không tốn thêm đồng nào. Đổi lại, người share gửi hình cho từng người xem: 5 người xem màn hình 1080p thì cần khoảng 10 tới 15 Mbps chiều tải lên, mạng yếu hơn thì app tự giảm nét.
+
+Có những mạng chặn không cho hai máy nối thẳng. Khi đó app tự nhờ router mở cổng, rồi đi vòng qua máy của người thứ ba trong cuộc gọi, và nếu không còn ai thì đi vòng qua máy chủ Cloudflare của nhóm. Bạn không cần chỉnh gì: tên người đó hiện thêm chữ **nối qua máy chủ**, tiếng trễ hơn một chút và màn hình bớt nét. Nội dung vẫn khóa ở hai đầu, máy chủ không nghe hay xem được.
+
+Đường qua máy chủ có mức dùng mỗi ngày để phần còn lại của app không bao giờ hết lượt miễn phí: khoảng hơn một tiếng rưỡi nếu lúc nào cũng có người nói, im lặng thì tốn ít hơn nhiều. Xem đã dùng bao nhiêu ở **Cài đặt > Dung lượng**, 7 giờ sáng đếm lại. Nối thẳng thì không tính.
 
 Một cuộc gọi có tối đa 12 người. Trên Linux dùng Wayland, bạn chọn một app hay cả màn hình rồi hệ thống hiện danh sách để bấm, và phím giữ để nói chỉ chạy khi app đang ở trước mặt. Trên Windows, nếu máy hỏi có cho Raftmates dùng mạng không thì bấm **Cho phép**.
 

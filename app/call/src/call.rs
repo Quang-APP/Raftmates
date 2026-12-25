@@ -37,6 +37,8 @@ pub struct Share { pub source: String, pub fps: u32, pub height: usize, /** Rath
 #[derive(Debug, Clone)]
 pub enum Event {
     Signal { to: Leg, d: String },
+    /// Packets for the group's server to hand on.
+    Pass(Vec<u8>),
     Link { leg: Leg, link: Link },
     Health { leg: Leg, ms: u32, loss: f32, up: u32, down: u32 },
     /// A new picture of this member lies ready. My own pictures come under my own leg.
@@ -111,6 +113,9 @@ impl Call {
     pub fn me(&self) -> &str { &self.s.me }
     pub fn members(&self, l: Vec<Leg>) { self.s.line.send(Cmd::Members(l)); }
     pub fn signal(&self, from: Leg, d: String) { self.s.line.send(Cmd::Signal { from, d }); }
+    /// Whether the group's server hands packets on, and what it handed on.
+    pub fn pass(&self, on: bool) { self.s.line.send(Cmd::Pass(on)); }
+    pub fn passed(&self, d: Vec<u8>) { self.s.line.send(Cmd::Passed(d)); }
     pub fn mute(&self, on: bool) { get(&self.s.mouth).mute = on; }
     pub fn deafen(&self, on: bool) { get(&self.s.ears).deaf = on; }
     /// The key to speak is held.
@@ -168,6 +173,7 @@ impl Drop for Call { fn drop(&mut self) { *get(&self.screen) = None; *get(&self.
 fn heard(s: Option<Arc<Shared>>, tell: &Tell, o: Out) {
     match o {
         Out::Signal { to, d } => tell(Event::Signal { to, d }),
+        Out::Pass(d) => tell(Event::Pass(d)),
         Out::Link { leg, link } => tell(Event::Link { leg, link }),
         Out::Watched { leg, screen, camera } => tell(Event::Watched { leg, screen, camera }),
         Out::App { leg, d } => tell(Event::App { leg, d }),

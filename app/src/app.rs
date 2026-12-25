@@ -160,6 +160,7 @@ impl Be {
                 Notice::Talk { room, want, ok } => crate::chat::hear(self, room, want, ok, window, cx),
                 Notice::Calls => crate::calls::changed(self, window, cx),
                 Notice::Signal { from, d } => if let Some(n) = &self.calls.now { n.line.signal(from, d); },
+                Notice::Passed(d) => if let Some(n) = &self.calls.now { n.line.passed(d); },
                 Notice::Nay { room, user } => crate::calls::refused(self, room, user, cx),
                 Notice::Unseated { room, why } => crate::calls::unseated(self, room, &why, cx),
                 Notice::NewBuild => self.look_for_newer(cx),

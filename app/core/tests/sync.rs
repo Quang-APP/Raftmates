@@ -300,3 +300,22 @@ fn they_talk() {
     // A direct chat is there for the two of us alone, whoever starts it.
     let (id, st) = chat::direct(&binh.e.store, a).unwrap(); if let Some(st) = st { let _ = binh.e.step_now(st); } let _ = id; let (id, st) = chat::direct(&an.e.store, b).unwrap(); an.e.step(st.unwrap()); an.settle(); binh.until("the chat", |m| m.e.store.base.rooms.contains_key(&id));
 }
+
+#[test]
+fn a_call_goes_through_the_server() {
+    let s = Server::start();
+    let mut an = Me::setup(&s.url);
+    let mut binh = an.invite("Bình", "binh", "member");
+    let (room, st) = raftmates_core::chat::new_room(&an.e.store, "Gọi", "", "", None, None); an.e.step(st);
+    an.settle(); binh.until("the room", |m| m.e.store.rooms.contains_key(&room));
+    an.e.sit(room, "aaaa1", ""); binh.e.sit(room, "bbbb1", "");
+    for m in [&mut an, &mut binh] { m.until("both in", |m| m.e.calls.first().is_some_and(|c| c.who.len() == 2)); assert_eq!(m.e.pass, Some(true)); }
+    let bag = |leg: &str, d: &[u8]| { let mut v = vec![1, leg.len() as u8]; v.extend(leg.as_bytes()); v.extend((d.len() as u32).to_be_bytes()); v.extend(d); v };
+    let big = vec![9u8; 50_000];
+    // Words and packets share one line, and neither is lost.
+    for n in 0..8u8 { an.e.pass(bag("bbbb1", &[n; 300])); an.e.pass(bag("bbbb1", &big)); an.e.signal("bbbb1", "hi"); }
+    let got = |m: &Me| m.notices.iter().filter_map(|n| if let Notice::Passed(b) = n { Some(b.clone()) } else { None }).collect::<Vec<_>>();
+    binh.until("all of it", |m| got(m).len() == 16 && m.notices.iter().filter(|n| matches!(n, Notice::Signal { .. })).count() == 8);
+    assert!(got(&binh).iter().step_by(2).zip(0..8u8).all(|(b, n)| *b == bag("aaaa1", &[n; 300])));
+    binh.e.pass(bag("aaaa1", b"back")); an.until("the answer", |m| got(m) == [bag("bbbb1", b"back")]);
+}

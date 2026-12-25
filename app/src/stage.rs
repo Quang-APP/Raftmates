@@ -83,6 +83,15 @@ fn best(n: usize, w: f32, h: f32, gap: f32) -> (usize, f32) {
 }
 
 impl Be {
+    /// Why somebody in my call still can't be heard, when it takes longer than it should.
+    fn no_way(&self, n: &InCall) -> Option<String> {
+        let long = n.mates.iter().any(|m| m.leg != n.leg && !n.links.get(&m.leg).is_some_and(Link::on) && n.waits.get(&m.leg).is_some_and(|t| t.elapsed().as_secs() >= 8));
+        long.then(|| match self.e.pass {
+            Some(true) => t("Still no connection to somebody. They may use an older Raftmates: once they update it and join again, the call goes through.", "Vẫn chưa nối được với một người. Có thể máy họ còn dùng bản Raftmates cũ: cập nhật rồi vào lại là gọi được."),
+            Some(false) => t("These networks block direct connections, and today's free share for calls through the server is used up. It is back at 7:00 AM Vietnam time. Until then, try another network, such as a phone's.", "Hai mạng này chặn nối thẳng, mà lượt gọi miễn phí qua máy chủ hôm nay đã hết. 7 giờ sáng có lại, trong lúc chờ hãy thử mạng khác, ví dụ phát 4G từ điện thoại."),
+            None => t("This network makes direct connections hard. If somebody stays silent, try another network, such as a phone's.", "Mạng này khó nối thẳng. Nếu có người mãi không nghe được, thử đổi mạng khác, ví dụ phát 4G từ điện thoại."),
+        }.to_string())
+    }
     /// The stage has the whole window.
     pub fn filled(&self) -> bool { self.calls.now.as_ref().is_some_and(|n| n.view == View::Full && self.route == Route::Room(n.room)) }
 
@@ -129,7 +138,7 @@ impl Be {
         let trouble = [
             n.no_mic.as_deref().map(calls::no_mic),
             n.no_ear.as_ref().map(|_| t("No loudspeaker works on this computer, so you hear nothing.", "Máy này không phát được tiếng nên bạn sẽ không nghe thấy gì.").to_string()),
-            (n.strict && n.mates.iter().any(|m| m.leg != n.leg && !matches!(n.links.get(&m.leg), Some(Link::Direct | Link::Through(_)))) && n.born.elapsed().as_secs() > 6).then(|| t("This network makes direct connections hard. If somebody stays silent, try another network, such as a phone's.", "Mạng này khó nối thẳng. Nếu có người mãi không nghe được, thử đổi mạng khác, ví dụ phát 4G từ điện thoại.").into()),
+            self.no_way(n),
         ].into_iter().flatten().next();
         Some(col().id("stage").relative().size_full().bg(c.bg).text_color(c.ink).px(px(14.)).pb(px(12.)).pt(px(if full { 12. } else { 2. })).child(spot("stage"))
             .on_mouse_move(cx.listener(|be, _, _, cx| if let Some(n) = &mut be.calls.now && n.view == View::Full { if n.touched.elapsed().as_millis() > 2700 { cx.notify(); } n.touched = std::time::Instant::now(); }))
@@ -178,6 +187,7 @@ impl Be {
             _ if x.me => None,
             Some(Link::Direct) => None,
             Some(Link::Through(v)) => Some((Icon::ARROWS_MERGE, t(format!("by way of {}", n.mate(v).and_then(|m| self.s().users.get(&m.u)).map_or("?".into(), |u| first(u))), format!("nối qua {}", n.mate(v).and_then(|m| self.s().users.get(&m.u)).map_or("?".into(), |u| first(u)))))),
+            Some(Link::Server) => Some((Icon::ARROWS_MERGE, t("by way of the server", "nối qua máy chủ").to_string())),
             Some(Link::Lost) => Some((Icon::WIFI_SLASH, t("Connecting again…", "Đang nối lại…").to_string())),
             Some(Link::Finding) | None => Some((Icon::WIFI_HIGH, t("Connecting…", "Đang kết nối…").to_string())),
         };
@@ -300,7 +310,7 @@ impl Be {
                 let (ms, loss, up, down) = n.health.get(&leg).copied().unwrap_or_default();
                 let (id, l2, l3) = (m.u, leg.clone(), leg.clone());
                 let one = |i: Icon, words: &'static str, name: &'static str, v: f32, cx: &mut Context<Self>, set: Box<dyn Fn(&mut Be, f32, &mut Context<Be>)>| col().px(px(14.)).py(px(8.)).gap(px(3.)).child(row().text_size(px(12.5)).child(div().flex_1().child(words)).child(div().text_color(c.ink3).child(format!("{}%", (v * 100.).round())))).child(row().gap(px(9.)).child(div().text_color(c.ink3).child(ic(if v == 0. { Icon::SPEAKER_SLASH } else { i }, 15.))).child(slider(name, v / 2., Some(0.5), cx, move |be, x, cx| set(be, if (x - 0.5).abs() < 0.025 { 1. } else { (x * 40.).round() / 20. }, cx))));
-                let way = match n.links.get(&leg) { Some(Link::Direct) => t("Straight from machine to machine", "Nối thẳng máy với máy").to_string(), Some(Link::Through(x)) => { let w = n.mate(x).and_then(|m| self.s().users.get(&m.u)).map_or("?".into(), |u| u.name.to_string()); t(format!("By way of {w}'s computer"), format!("Đi vòng qua máy của {w}")) } _ => t("Not connected yet", "Chưa nối được").into() };
+                let way = match n.links.get(&leg) { Some(Link::Direct) => t("Straight from machine to machine", "Nối thẳng máy với máy").to_string(), Some(Link::Through(x)) => { let w = n.mate(x).and_then(|m| self.s().users.get(&m.u)).map_or("?".into(), |u| u.name.to_string()); t(format!("By way of {w}'s computer"), format!("Đi vòng qua máy của {w}")) } Some(Link::Server) => t("By way of the group's server, locked end to end", "Đi vòng qua máy chủ của nhóm, vẫn mã hóa hai đầu").into(), _ => t("Not connected yet", "Chưa nối được").into() };
                 sheet().w(px(268.)).pb(px(8.)).child(row().gap(px(10.)).p(px(14.)).pb(px(6.)).child(avatar(Some(&u), 34.)).child(col().flex_1().min_w_0().child(line(u.name.to_string()).font_weight(FontWeight::SEMIBOLD)).child(line(way).text_size(px(12.)).text_color(c.ink3))))
                     .child(one(Icon::SPEAKER_HIGH, t("Voice", "Giọng nói"), "vol-voice", v, cx, Box::new(move |be, x, cx| calls::volume(be, &l2, id, Some(x), None, cx))))
                     .when(m.has('s'), |d| d.child(one(Icon::SCREENCAST, t("Sound of the screen", "Tiếng của màn hình"), "vol-tv", tv, cx, Box::new(move |be, x, cx| calls::volume(be, &l3, id, None, Some(x), cx)))))

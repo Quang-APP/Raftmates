@@ -69,7 +69,8 @@ pub struct InCall {
     spoke: HashMap<String, Instant>,
     /// Who looks at my screen.
     pub seen_by: BTreeSet<String>,
-    pub strict: bool,
+    /// Since when somebody is waited for.
+    pub waits: HashMap<String, Instant>,
     pub no_mic: Option<String>,
     pub no_ear: Option<String>,
     /// How high each picture stands on the screen, so nobody sends more than can be seen.
@@ -121,10 +122,11 @@ pub fn join(be: &mut Be, room: Id, w: &mut Window, cx: &mut Context<Be>) {
         if be.update_in(cx, |be, w, cx| heard(be, l, w, cx)).is_err() { break; }
     });
     let beats = cx.spawn_in(w, async move |be, cx| loop { cx.background_executor().timer(Duration::from_millis(80)).await; if be.update_in(cx, beat).is_err() { break; } });
+    line.pass(be.e.pass == Some(true));
     let first = of_room(be, room).is_none();
     be.calls.now = Some(InCall {
         room, leg, line, mute: false, deaf: false, was_mute: false, hand: false, cam: (false, false), share: (None, false), mates: vec![], left: HashSet::new(), links: HashMap::new(), health: HashMap::new(), open: BTreeSet::new(), big: None, view: View::Half,
-        speaking: BTreeSet::new(), spoke: HashMap::new(), seen_by: BTreeSet::new(), strict: false, no_mic: None, no_ear: None, sizes: RefCell::default(), born: Instant::now(), began: date::now(), touched: Instant::now(), shapes: HashMap::new(),
+        speaking: BTreeSet::new(), spoke: HashMap::new(), seen_by: BTreeSet::new(), waits: HashMap::new(), no_mic: None, no_ear: None, sizes: RefCell::default(), born: Instant::now(), began: date::now(), touched: Instant::now(), shapes: HashMap::new(),
         called: first.then(Instant::now), beat: 0, fun_at: None, sent: vec![], _key: None, _tasks: vec![hears, beats],
     });
     hold_key(be);
@@ -148,6 +150,7 @@ fn tell(be: &mut Be) { if let Some(n) = &be.calls.now { let (r, l, f) = (n.room,
 
 /// The server's list has changed.
 pub fn changed(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
+    if let Some(n) = &be.calls.now { n.line.pass(be.e.pass == Some(true)); }
     follow(be, cx);
     let me = be.me();
     let fresh: Vec<Calling> = be.e.calls.iter().filter(|c| !be.calls.known.contains(&(c.room, c.at))).cloned().collect();
@@ -204,7 +207,7 @@ fn follow(be: &mut Be, cx: &mut Context<Be>) {
     n.left.retain(|l| list.iter().any(|s| s.leg == *l));
     for m in &n.mates {
         if out.iter().any(|x| x.leg == m.leg) || m.leg == n.leg { continue; }
-        let linked = matches!(n.links.get(&m.leg), Some(Link::Direct | Link::Through(_)));
+        let linked = matches!(n.links.get(&m.leg), Some(l) if l.on());
         let since = m.lost.unwrap_or_else(Instant::now);
         // The same person on another leg is that person come back.
         if linked && (!online || since.elapsed() < Duration::from_secs(25)) && !out.iter().any(|x| x.u == m.u) { out.push(Mate { lost: online.then_some(since), ..m.clone() }); }
@@ -216,7 +219,7 @@ fn follow(be: &mut Be, cx: &mut Context<Be>) {
     let is = |k: &String| n.mates.iter().any(|m| m.leg == *k);
     n.open.retain(|l| n.mates.iter().any(|m| m.leg == *l && m.has('s')));
     if n.big.as_ref().is_some_and(|(l, k)| *l != n.leg && !n.mates.iter().any(|m| m.leg == *l && (*k == Kind::Camera || m.has('s')))) { n.big = None; }
-    n.links.retain(|l, _| is(l)); n.health.retain(|l, _| is(l)); n.seen_by.retain(is);
+    n.links.retain(|l, _| is(l)); n.health.retain(|l, _| is(l)); n.waits.retain(|l, _| is(l)); n.seen_by.retain(is);
     if n.mates.len() > 1 { n.called = None; }
     let others = |l: &BTreeSet<String>, m: &Mate| m.leg != n.leg && !l.contains(&m.leg);
     let early = n.born.elapsed() < Duration::from_millis(1500);
@@ -234,6 +237,7 @@ fn heard(be: &mut Be, l: Vec<Event>, w: &mut Window, cx: &mut Context<Be>) {
         let Some(n) = &mut be.calls.now else { return };
         match e {
             Event::Signal { to, d } => { be.e.signal(&to, &d); continue; }
+            Event::Pass(d) => { be.e.pass(d); continue; }
             Event::Picture { leg, kind } => {
                 let Some((_, p)) = n.line.picture(&leg, kind) else { continue };
                 let k = (leg, kind);
@@ -242,10 +246,10 @@ fn heard(be: &mut Be, l: Vec<Event>, w: &mut Window, cx: &mut Context<Be>) {
                 continue;
             }
             Event::Health { leg, ms, loss, up, down } => { n.health.insert(leg, (ms, loss, up, down)); continue; }
-            Event::Link { leg, link } => { n.links.insert(leg, link); }
+            Event::Link { leg, link } => { if link.on() { n.waits.remove(&leg); } else { n.waits.entry(leg.clone()).or_insert_with(Instant::now); } n.links.insert(leg, link); }
             Event::Watched { leg, screen, .. } => { if screen { n.seen_by.insert(leg); } else { n.seen_by.remove(&leg); } }
             Event::Bye { leg } => { n.left.insert(leg); follow(be, cx); }
-            Event::Strict => n.strict = true,
+            Event::Strict => {}
             Event::App { leg, d } => told(be, &leg, &d, cx),
             Event::Mic { ok, why } => n.no_mic = (!ok).then_some(why),
             Event::Speaker { ok, why } => n.no_ear = (!ok).then_some(why),

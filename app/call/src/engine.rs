@@ -1,6 +1,7 @@
 //! The heart of a call: keeps a connection to every other member and passes sound and pictures along. One thread, no locks.
 
 use crate::net::{Got, Late, Net, Rough, look, stand_in};
+use crate::router::{self, Doors};
 use crate::wire::*;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -16,13 +17,16 @@ use str0m::{Candidate, Event as Ev, IceConnectionState, IceCreds, Input, Output,
 
 /// How far the connection to a member has come.
 #[derive(Clone, Debug, PartialEq)]
-pub enum Link { Finding, Direct, Through(Leg), Lost }
+pub enum Link { Finding, Direct, Through(Leg), /** By way of the group's server, since nothing else is left. */ Server, Lost }
+impl Link { pub fn on(&self) -> bool { !matches!(self, Link::Finding | Link::Lost) } }
 
 /// What the engine reports. Sound and pictures come still packed.
 #[derive(Debug, Clone)]
 pub enum Out {
     /// To be handed to the member by the group's server.
     Signal { to: Leg, d: String },
+    /// Packets for the group's server to hand on.
+    Pass(Vec<u8>),
     Link { leg: Leg, link: Link },
     /// How well the connection does: there and back in ms, share of lost packets, kb/s out and in.
     Health { leg: Leg, ms: u32, loss: f32, up: u32, down: u32 },
@@ -44,6 +48,10 @@ pub struct Frame { pub kind: Kind, pub key: bool, /// Nothing later builds on it
 pub enum Cmd {
     Members(Vec<Leg>),
     Signal { from: Leg, d: String },
+    /// Whether the group's server hands packets on.
+    Pass(bool),
+    /// What it handed on.
+    Passed(Vec<u8>),
     /// A packed 20 ms of the microphone (`tv` false) or of the shared screen's sound; `time` counts 1/48000 s.
     Sound { tv: bool, time: u64, data: Vec<u8> },
     Picture(Frame),
@@ -57,7 +65,7 @@ pub enum Cmd {
     Most { screen: u32, camera: u32 },
     Stop,
 }
-enum In { Net(Got), Cmd(Cmd), Names(Vec<Vec<SocketAddr>>) }
+enum In { Net(Got), /** The router lets others in here: outside address, and the socket it leads to. */ Door(SocketAddr, SocketAddr), Cmd(Cmd), Names(Vec<Vec<SocketAddr>>) }
 
 /// Turned by the engine, read by whoever makes the pictures.
 #[derive(Default)]
@@ -134,7 +142,54 @@ struct Peer {
     watch: Option<(bool, bool, u32)>,
     asked: [Option<Instant>; 2],
     bytes: (u64, u64, Option<Instant>),
+    rate: f64,
+    road: Road,
     todo: VecDeque<Vec<u8>>,
+}
+
+/// How the way through the server does. It runs over ordinary connections, which lose nothing and only get slower, so what the packets report
+/// says little; instead each bundle carries a number and a time, and what the other side saw of ours.
+#[derive(Default)]
+struct Road { n: u32, high: u32, count: u32, time: u32, at: Option<Instant>, was: (u32, u32), best: Option<f64>, slow: f64, cut: Option<Instant>, grew: Option<Instant>, can: f64 }
+const ROAD: u8 = 255;
+impl Road {
+    fn note(&mut self, now: u32) -> [u8; 25] {
+        self.n += 1;
+        let mut b = [ROAD; 25];
+        let hold = self.at.map_or(0, |t| t.elapsed().as_millis() as u32);
+        for (i, v) in [self.n, now, self.high, self.time, hold, self.count].iter().enumerate() { b[1 + i * 4..5 + i * 4].copy_from_slice(&v.to_be_bytes()); }
+        b
+    }
+    /// What the line can carry, once it is known anew.
+    fn heard(&mut self, d: &[u8], ms: u32, rate: f64) -> Option<f64> {
+        let v: Vec<u32> = d.get(1..25)?.chunks_exact(4).map(|b| u32::from_be_bytes(b.try_into().unwrap())).collect();
+        let now = Instant::now();
+        (self.high, self.time, self.at, self.count) = (v[0], v[1], Some(now), self.count + 1);
+        if v[2] == self.was.0 || v[2] == 0 { return None; }
+        let lost = (v[2].wrapping_sub(self.was.0)).saturating_sub(v[5].wrapping_sub(self.was.1));
+        let first = self.was.0 == 0;
+        self.was = (v[2], v[5]);
+        let trip = ms.wrapping_sub(v[3]).wrapping_sub(v[4]) as f64;
+        if trip > 60_000.0 { return None; }
+        let best = self.best.map_or(trip, |b| (b + 0.5).min(trip));
+        self.best = Some(best);
+        self.slow = self.slow * 0.6 + (trip - best) * 0.4;
+        if self.can == 0.0 { self.can = 500.0; }
+        let was = self.can;
+        if (lost > 0 && !first || self.slow > 250.0) && self.cut.is_none_or(|t| now - t > Duration::from_millis(1000 + trip as u64)) {
+            self.can = (self.can.min(rate.max(100.0)) * 0.7).max(80.0);
+            self.cut = Some(now);
+        } else if self.slow < 120.0 && rate > self.can * 0.5 && self.cut.is_none_or(|t| now - t > Duration::from_secs(3)) {
+            let secs = self.grew.map_or(0.3, |t| (now - t).as_secs_f64().min(1.0));
+            self.can = (self.can * (1.0 + 0.08 * secs)).min(1500.0);
+        }
+        self.grew = Some(now);
+        (was != self.can || first).then_some(self.can)
+    }
+}
+impl Peer {
+    /// How a member is reached who can't be reached directly.
+    fn round(&self) -> Link { self.via.clone().map_or(Link::Server, Link::Through) }
 }
 
 struct Engine {
@@ -154,17 +209,23 @@ struct Engine {
     strict: bool,
     keyed: [Option<Instant>; 2],
     fast: Vec<(Leg, bool, Vec<u8>)>,
+    /// The server hands packets on; what waits to be taken there, and until when.
+    pass: bool,
+    bag: Bag,
+    bag_due: Option<Instant>,
+    doors: Option<Doors>,
+    tx: mpsc::Sender<In>,
 }
 
 impl Engine {
     fn new(s: Setup, out: Arc<dyn Fn(Out) + Send + Sync>, tx: mpsc::Sender<In>, dials: [Arc<Dial>; 2]) -> Engine {
-        let t = tx.clone();
+        let (t, door) = (tx.clone(), tx.clone());
         let net = Net::open(s.own, move |g| { let _ = t.send(In::Net(g)); });
         if !s.stun.is_empty() { look(s.stun.clone(), move |a| { let _ = tx.send(In::Names(a)); }); }
         let own = net.local().filter_map(|a| Candidate::host(a, Protocol::Udp).ok()).collect();
         let late = s.rough.map(|r| Late::new(r, &net));
         let cert = str0m::crypto::from_feature_flags().dtls_provider.generate_certificate();
-        Engine { s, out, net, late, cert, own, peers: HashMap::new(), from: HashMap::new(), dials, most: [6000, 1200], began: Instant::now(), told: vec![], strict: false, keyed: [None; 2], fast: vec![] }
+        Engine { s, out, net, late, cert, own, peers: HashMap::new(), from: HashMap::new(), dials, most: [6000, 1200], began: Instant::now(), told: vec![], strict: false, keyed: [None; 2], fast: vec![], pass: false, bag: Bag::default(), bag_due: None, doors: None, tx: door }
     }
     fn run(mut self, rx: mpsc::Receiver<In>) {
         let mut house = Instant::now();
@@ -175,11 +236,12 @@ impl Engine {
             let legs: Vec<Leg> = self.peers.iter().filter(|p| p.1.due <= now).map(|p| p.0.clone()).collect();
             for leg in legs { self.poll(&leg, now); }
             while let Some((leg, passed, d)) = self.fast.pop() { self.passed(&leg, passed, d); }
-            let next = self.peers.values().map(|p| p.due).chain(self.net.due()).fold(house, |a, b| a.min(b));
+            if self.bag_due.is_some_and(|t| t <= Instant::now()) { self.carry(); }
+            let next = self.peers.values().map(|p| p.due).chain(self.net.due()).chain(self.bag_due).fold(house, |a, b| a.min(b));
             let mut m = match rx.recv_timeout(next.saturating_duration_since(Instant::now())) { Ok(m) => Some(m), Err(mpsc::RecvTimeoutError::Timeout) => None, Err(_) => return };
             // A picture comes as a burst of packets: take what is there before turning the wheel again.
             for _ in 0..64 {
-                match m { None => break, Some(In::Net(g)) => self.got(g), Some(In::Names(n)) => self.net.helpers(n, Instant::now()), Some(In::Cmd(Cmd::Stop)) => { self.stop(); return } Some(In::Cmd(c)) => self.cmd(c) }
+                match m { None => break, Some(In::Net(g)) => self.got(g), Some(In::Door(out, base)) => self.outside(out, base), Some(In::Names(n)) => self.net.helpers(n, Instant::now()), Some(In::Cmd(Cmd::Stop)) => { self.stop(); return } Some(In::Cmd(c)) => self.cmd(c) }
                 m = rx.try_recv().ok();
             }
         }
@@ -213,7 +275,7 @@ impl Engine {
         }
         self.peers.insert(leg.to_string(), Peer {
             rtc, g: token(4), of: None, lead, chans, heard: false, said: now, since: now, up: false, direct: false, helped: false, link: Link::Finding, lost: None, gone: None, bye: false, due: now, feeds: Default::default(), height: 0,
-            can: 1500.0, links: vec![], via: None, watch: None, asked: [None; 2], bytes: (0, 0, None), todo: VecDeque::new(),
+            can: 1500.0, links: vec![], via: None, watch: None, asked: [None; 2], bytes: (0, 0, None), rate: 0.0, road: Road::default(), todo: VecDeque::new(),
         });
         self.hello(leg);
         self.say(Out::Link { leg: leg.into(), link: Link::Finding });
@@ -303,7 +365,7 @@ impl Engine {
             // The server's list can blink while someone's line to it breaks; the call itself goes on as long as it works.
             if p.bye || p.gone.is_some_and(|g| now - g > if p.up && p.lost.is_none() { Duration::from_secs(25) } else { Duration::from_secs(6) }) { drop.push(l.clone()); continue; }
             if !p.heard && now - p.said > Duration::from_secs(2) { hello.push(l.clone()); }
-            if p.heard && !p.up && !p.helped && now - p.since > Duration::from_millis(2000) { help.push(l.clone()); }
+            if p.heard && !p.up && !p.helped && now - p.since > Duration::from_millis(1500) { help.push(l.clone()); }
             // The side that leads starts over first, so that both don't do it at once.
             let slow = if p.lead { 0 } else { 4 };
             if p.lost.is_some_and(|t| now - t > Duration::from_secs(4 + slow)) || p.heard && !p.up && now - p.since > Duration::from_secs(18 + slow) || !p.rtc.is_alive() { over.push(l.clone()); }
@@ -313,8 +375,12 @@ impl Engine {
         for l in help { self.help(&l); }
         for l in over { self.over(&l); }
     }
-    /// No direct way after a while: also try through a member who reaches both.
+    /// No direct way after a while: also try through a member who reaches both or through the server, and ask the router to let them in.
     fn help(&mut self, leg: &str) {
+        if self.doors.is_none() && !self.s.own {
+            let tx = self.tx.clone();
+            self.doors = Some(router::open(self.net.local().collect(), move |out, base| { let _ = tx.send(In::Door(out, base)); }));
+        }
         let me = stand_in(&self.s.me);
         let Some(p) = self.peers.get_mut(leg) else { return };
         p.helped = true;
@@ -332,19 +398,22 @@ impl Engine {
 
     fn got(&mut self, g: Got) {
         if let Some(a) = self.net.answer(&g.data) {
-            if let Some((out, base)) = a && let Ok(c) = Candidate::server_reflexive(out, base, Protocol::Udp) {
-                for (l, p) in &mut self.peers {
-                    p.rtc.add_local_candidate(c.clone());
-                    p.due = Instant::now();
-                    let h = Hello { g: p.g.clone(), of: p.of.clone(), k: None, c: vec![c.to_sdp_string()] };
-                    (self.out)(Out::Signal { to: l.clone(), d: serde_json::to_string(&h).unwrap_or_default() });
-                }
-                self.own.push(c);
-            }
+            if let Some((out, base)) = a { self.outside(out, base); }
             if !self.strict && self.net.strict() { self.strict = true; self.say(Out::Strict); }
             return;
         }
         self.feed(None, g.from, g.at, &g.data);
+    }
+    /// Another address under which one of our sockets can be reached.
+    fn outside(&mut self, out: SocketAddr, base: SocketAddr) {
+        let Ok(c) = Candidate::server_reflexive(out, base, Protocol::Udp) else { return };
+        for (l, p) in &mut self.peers {
+            p.rtc.add_local_candidate(c.clone());
+            p.due = Instant::now();
+            let h = Hello { g: p.g.clone(), of: p.of.clone(), k: None, c: vec![c.to_sdp_string()] };
+            (self.out)(Out::Signal { to: l.clone(), d: serde_json::to_string(&h).unwrap_or_default() });
+        }
+        self.own.push(c);
     }
     /// Gives a packet to the member it came from.
     fn feed(&mut self, known: Option<&str>, from: SocketAddr, at: SocketAddr, data: &[u8]) {
@@ -382,6 +451,49 @@ impl Engine {
             self.write(&leg, 2, &b);
         }
     }
+    /// A packet goes into the next bundle for the server. Each bundle counts against what the group has for free in a day, so sound waits for its
+    /// neighbours, and what is in no hurry waits for the sound.
+    fn pack(&mut self, leg: &str, d: &[u8]) {
+        let (up, looks) = self.peers.get(leg).map_or((false, false), |p| (p.up, p.watch.is_some_and(|w| w.0 || w.1)));
+        let wait = match (up, d) {
+            (false, _) => 15,
+            // Reports about what arrived (205/15), about sound sent, and "are you there": all of that has time.
+            (_, [128..=191, 205, ..]) if d[0] & 31 == 15 => if looks { 400 } else { 1000 },
+            (_, [128..=191, 200..=204, ..]) | (_, [0..=3, ..]) => 1000,
+            _ => 90,
+        };
+        let t = Instant::now() + Duration::from_millis(wait);
+        self.bag_due = Some(self.bag_due.map_or(t, |b| b.min(t)));
+        self.bag.put(leg, d);
+        if self.bag.size > 60_000 { self.carry(); }
+    }
+    fn carry(&mut self) {
+        self.bag_due = None;
+        if self.bag.size == 0 { return; }
+        let ms = self.began.elapsed().as_millis() as u32;
+        for l in self.bag.legs() { if let Some(p) = self.peers.get_mut(&l) { self.bag.put(&l, &p.road.note(ms)); } }
+        {
+            let b = self.bag.close(); self.say(Out::Pass(b)); }
+    }
+    /// What the server handed on from others.
+    fn handed(&mut self, d: &[u8]) {
+        let me = stand_in(&self.s.me);
+        for (leg, packets) in open_bag(d) {
+            let Some(p) = self.peers.get_mut(leg) else { continue };
+            p.via = None;
+            if !p.heard { continue; }
+            // They have given up on a direct way, so there is nothing to wait for here either.
+            if !p.helped { self.help(leg); }
+            for d in packets {
+                if d.first() == Some(&ROAD) {
+                    let ms = self.began.elapsed().as_millis() as u32;
+                    if let Some(p) = self.peers.get_mut(leg) && let Some(can) = p.road.heard(d, ms, p.rate) && p.link == Link::Server { p.can = can; self.share_out(); }
+                    continue;
+                }
+                self.feed(Some(leg), stand_in(leg), me, d);
+            }
+        }
+    }
     /// The member who can pass packets on to `leg`: the one they last came through, or whoever says they reach them.
     fn way(&self, leg: &str) -> Option<Leg> {
         let ok = |l: &str| l != leg && self.peers.get(l).is_some_and(|p| p.up && p.direct && p.links.iter().any(|x| x == leg));
@@ -417,7 +529,9 @@ impl Engine {
                 Ok(Output::Transmit(t)) => {
                     let (from, to) = (t.source, t.destination);
                     if from == me || to == stand_in(leg) {
-                        if from == me && to == stand_in(leg) && let Some(by) = self.way(leg) { let mut b = vec![0]; b.extend(wrap(leg, &t.contents)); self.write(&by, 2, &b); }
+                        if from != me || to != stand_in(leg) { continue; }
+                        if let Some(by) = self.way(leg) { let mut b = vec![0]; b.extend(wrap(leg, &t.contents)); self.write(&by, 2, &b); }
+                        else if self.pass { self.pack(leg, &t.contents); }
                     } else if let Some(l) = &mut self.late { l.send(from, to, &t.contents) } else { self.net.send(from, to, &t.contents) }
                 }
                 Ok(Output::Event(e)) => self.event(leg, e, now),
@@ -435,8 +549,9 @@ impl Engine {
                 let todo = std::mem::take(&mut p.todo);
                 let watch = p.watch;
                 if p.link == Link::Finding { p.direct = true; }
-                let link = if p.direct { Link::Direct } else { Link::Through(p.via.clone().unwrap_or_default()) };
+                let link = if p.direct { Link::Direct } else { p.round() };
                 p.link = link.clone();
+                if link == Link::Server { p.can = 500.0; }
                 self.say(Out::Link { leg: leg.into(), link });
                 for d in todo { self.write(leg, 0, &d); }
                 if let Some((s, c, h)) = watch { self.note(leg, &Note::Watch { s, c, h }); }
@@ -447,7 +562,7 @@ impl Engine {
             Ev::IceConnectionStateChange(s) => {
                 let dead = s == IceConnectionState::Disconnected;
                 if dead && p.lost.is_none() && p.up { p.lost = Some(now); p.link = Link::Lost; self.say(Out::Link { leg: leg.into(), link: Link::Lost }); }
-                else if !dead && p.lost.is_some() { p.lost = None; let l = if p.direct { Link::Direct } else { Link::Through(p.via.clone().unwrap_or_default()) }; p.link = l.clone(); self.say(Out::Link { leg: leg.into(), link: l }); }
+                else if !dead && p.lost.is_some() { p.lost = None; let l = if p.direct { Link::Direct } else { p.round() }; p.link = l.clone(); self.say(Out::Link { leg: leg.into(), link: l }); }
             }
             Ev::MediaData(m) => {
                 let k: &str = &m.mid;
@@ -475,17 +590,19 @@ impl Engine {
                 }
             }
             Ev::KeyframeRequest(r) => { let i = (&*r.mid == "c") as usize; p.feeds[i].key = true; self.key(i, now); }
-            Ev::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => { p.can = estimate.as_f64() / 1000.0; self.share_out(); }
+            Ev::EgressBitrateEstimate(BweKind::Twcc { estimate, .. }) => { if p.link != Link::Server { p.can = estimate.as_f64() / 1000.0; self.share_out(); } }
             Ev::PeerStats(s) => {
                 let secs = p.bytes.2.map_or(1.0, |t| (now - t).as_secs_f64().max(0.2));
                 let (up, down) = ((s.peer_bytes_tx - p.bytes.0) as f64 * 0.008 / secs, (s.peer_bytes_rx - p.bytes.1) as f64 * 0.008 / secs);
+                p.rate = up;
                 p.bytes = (s.peer_bytes_tx, s.peer_bytes_rx, Some(now));
                 let mut link = None;
                 if let Some(c) = &s.selected_candidate_pair && p.up {
                     let direct = c.local.addr != me && c.remote.addr != stand_in(leg);
-                    let l = if direct { Link::Direct } else { Link::Through(p.via.clone().unwrap_or_default()) };
+                    let l = if direct { Link::Direct } else { p.round() };
                     if p.direct != direct || l != p.link && p.lost.is_none() { p.direct = direct; p.link = l.clone(); link = Some(l); }
                 }
+                if link == Some(Link::Server) { p.can = if p.road.can > 0.0 { p.road.can } else { 500.0 }; }
                 let loss = s.egress_loss_fraction.unwrap_or(0.0).max(s.ingress_loss_fraction.unwrap_or(0.0));
                 self.say(Out::Health { leg: leg.into(), ms: s.rtt.map_or(0, |r| r.as_millis() as u32), loss, up: up as u32, down: down as u32 });
                 if let Some(link) = link { self.say(Out::Link { leg: leg.into(), link }); self.tell_links(); }
@@ -501,6 +618,16 @@ impl Engine {
         match c {
             Cmd::Members(l) => self.members(l),
             Cmd::Signal { from, d } => self.signal(from, &d),
+            Cmd::Pass(on) => {
+                self.pass = on;
+                if on { return; }
+                self.bag.close();
+                self.bag_due = None;
+                // Whoever was reached that way is lost at once; from here on every other way is tried again.
+                let gone: Vec<Leg> = self.peers.iter().filter(|p| p.1.up && p.1.link == Link::Server && p.1.lost.is_none() && self.way(p.0).is_none()).map(|p| p.0.clone()).collect();
+                for l in gone { if let Some(p) = self.peers.get_mut(&l) { p.lost = Some(now); p.link = Link::Lost; } self.say(Out::Link { leg: l, link: Link::Lost }); }
+            }
+            Cmd::Passed(d) => self.handed(&d),
             Cmd::Sound { tv, time, data } => {
                 let data: Arc<[u8]> = data.into();
                 for p in self.peers.values_mut().filter(|p| p.up && (!tv || p.feeds[0].want)) {

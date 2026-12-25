@@ -2,6 +2,7 @@
 //! processor time at all.
 
 use std::{
+    collections::VecDeque,
     io::{self, ErrorKind, Read, Write},
     net::{TcpStream, ToSocketAddrs},
     sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}},
@@ -19,14 +20,18 @@ impl Write for Wire {
     fn flush(&mut self) -> io::Result<()> { match self { Wire::Plain(s) => s.flush(), Wire::Tls(s) => s.flush() } }
 }
 
-pub enum News { Open, Text(String), /** The code the server gave, 0 when the line just broke. */ Closed(u16) }
-struct Shared { poller: Poller, out: Mutex<Vec<String>>, stop: AtomicBool }
+pub enum News { Open, Text(String), /** Packets of a call, handed on by the server. */ Bytes(Vec<u8>), /** The code the server gave, 0 when the line just broke. */ Closed(u16) }
+struct Shared { poller: Poller, out: Mutex<Vec<String>>, fast: Mutex<VecDeque<(Instant, Vec<u8>)>>, stop: AtomicBool }
+/// A call's packets that could not leave for this long are worthless.
+const STALE: Duration = Duration::from_millis(600);
 /// Dropping this closes the connection.
 pub struct Socket(Arc<Shared>);
 impl Socket {
     pub fn send(&self, s: String) { self.0.out.lock().unwrap_or_else(|e| e.into_inner()).push(s); let _ = self.0.poller.notify(); }
+    /// Packets of a call: what waits too long is thrown away instead of holding up what is newer.
+    pub fn send_fast(&self, b: Vec<u8>) { let mut q = self.0.fast.lock().unwrap_or_else(|e| e.into_inner()); q.push_back((Instant::now(), b)); while q.len() > 60 { q.pop_front(); } drop(q); let _ = self.0.poller.notify(); }
     pub fn open(url: &str, token: &str, tell: impl Fn(News) + Send + 'static) -> io::Result<Socket> {
-        let s = Arc::new(Shared { poller: Poller::new()?, out: Mutex::default(), stop: AtomicBool::new(false) });
+        let s = Arc::new(Shared { poller: Poller::new()?, out: Mutex::default(), fast: Mutex::default(), stop: AtomicBool::new(false) });
         let (me, url, token) = (s.clone(), url.to_string(), token.to_string());
         std::thread::Builder::new().name("raftmates-live".into()).stack_size(1 << 20).spawn(move || {
             let code = match connect(&url, &token) { Ok(ws) => { tell(News::Open); live(ws, &me, &tell).unwrap_or(0) } Err(_) => 0 };
@@ -74,13 +79,14 @@ fn live(mut ws: WebSocket<Wire>, me: &Shared, tell: &dyn Fn(News)) -> Option<u16
 fn turn(ws: &mut WebSocket<Wire>, me: &Shared, tell: &dyn Fn(News)) -> Option<u16> {
     let blocked = |e: &tungstenite::Error| matches!(e, tungstenite::Error::Io(e) if e.kind() == ErrorKind::WouldBlock);
     let (mut events, mut heard, mut asked) = (Events::new(), Instant::now(), None::<Instant>);
+    let mut full = false;
     loop {
         // Everything that has arrived, also what the encryption layer still holds.
         loop {
             match ws.read() {
                 Ok(m) => {
                     (heard, asked) = (Instant::now(), None);
-                    match m { Message::Text(t) if t.as_str() != "pong" => tell(News::Text(t.as_str().to_string())), Message::Close(c) => return Some(c.map_or(0, |c| u16::from(c.code))), _ => {} }
+                    match m { Message::Text(t) if t.as_str() != "pong" => tell(News::Text(t.as_str().to_string())), Message::Binary(b) => tell(News::Bytes(b.into())), Message::Close(c) => return Some(c.map_or(0, |c| u16::from(c.code))), _ => {} }
                 }
                 Err(e) if blocked(&e) => break,
                 Err(_) => return None,
@@ -91,7 +97,15 @@ fn turn(ws: &mut WebSocket<Wire>, me: &Shared, tell: &dyn Fn(News)) -> Option<u1
         // A silent line gets one question; no answer means it is dead.
         if asked.is_some_and(|a| a.elapsed() > PATIENCE) { return None; }
         if asked.is_none() && heard.elapsed() >= PING { asked = Some(Instant::now()); if let Err(e) = ws.write(Message::text("ping")) && !blocked(&e) { return None; } }
-        let full = match ws.flush() { Ok(()) => false, Err(e) if blocked(&e) => true, Err(_) => return None };
+        full = full && match ws.flush() { Ok(()) => false, Err(e) if blocked(&e) => true, Err(_) => return None };
+        // One bundle at a time, and only onto a line that has carried away everything before it.
+        while !full {
+            let next = { let mut q = me.fast.lock().unwrap_or_else(|e| e.into_inner()); while q.front().is_some_and(|x| x.0.elapsed() > STALE) { q.pop_front(); } q.pop_front() };
+            let done = next.is_none();
+            if let Some((_, b)) = next { match ws.write(Message::binary(b)) { Ok(()) => {} Err(e) if blocked(&e) => {} Err(_) => return None } }
+            full = match ws.flush() { Ok(()) => false, Err(e) if blocked(&e) => true, Err(_) => return None };
+            if done { break; }
+        }
         let wait = asked.map_or_else(|| PING.saturating_sub(heard.elapsed()), |a| PATIENCE.saturating_sub(a.elapsed())) + Duration::from_millis(50);
         events.clear();
         me.poller.modify(ws.get_ref().tcp(), if full { Event::all(1) } else { Event::readable(1) }).ok()?;
