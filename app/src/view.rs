@@ -50,7 +50,7 @@ impl Long {
 impl Be {
     pub fn follow_target(&mut self, to: Target, window: &mut Window, cx: &mut Context<Self>) {
         match to {
-            Target::Url(u) => match raftmates_core::io::read_link(&u) { Some((url, w @ (raftmates_core::io::Way::Issue(_) | raftmates_core::io::Way::Page(_) | raftmates_core::io::Way::Room(..)))) if url == self.e.url() => self.follow(w, window, cx), _ => if md::safe_url(&u).is_some() { cx.open_url(&u); } },
+            Target::Url(u) => match raftmates_core::io::read_link(&u) { Some((url, w @ (raftmates_core::io::Way::Issue(_) | raftmates_core::io::Way::Page(_) | raftmates_core::io::Way::Room(..)))) if url == self.e.url() => self.follow(w, window, cx), Some((url, w)) if matches!(w, raftmates_core::io::Way::Join(_)) && crate::spaces::ours(&url, cx) || crate::spaces::mine(&url, cx) && !matches!(w, raftmates_core::io::Way::Reset(_) | raftmates_core::io::Way::Recover(_) | raftmates_core::io::Way::Setup(_)) => self.outside(&u, window, cx), _ => if md::safe_url(&u).is_some() { cx.open_url(&u); } },
             Target::Issue(i) => if self.s().issues.contains_key(&i) { self.go(Route::Issue(i), window, cx); } else { self.bad(t("That issue is no longer here.", "Issue đó không còn nữa."), cx); },
             Target::Page(i) => if self.s().pages.contains_key(&i) { self.go(Route::Page(i), window, cx); } else { self.bad(t("That document is no longer here.", "Trang đó không còn nữa."), cx); },
             Target::Number(n) => if let Some(i) = self.e.store.by_number(n).map(|i| i.id) { self.go(Route::Issue(i), window, cx); },

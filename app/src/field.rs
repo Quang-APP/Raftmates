@@ -9,6 +9,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{theme::*, ui::*};
 
+/// Somebody is calling, so two keys mean something else for a moment.
+pub static RINGS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 thread_local! {
     /// A field saw the key that is being handled, so single letters are text and not shortcuts.
     static TYPING: Cell<bool> = const { Cell::new(false) };
@@ -364,6 +366,8 @@ impl Field {
         let m = k.modifiers;
         let (word, shift) = (m.control, m.shift);
         if m.alt || m.platform { return; }
+        // Answering a call goes before what is being written.
+        if word && shift && RINGS.load(std::sync::atomic::Ordering::Relaxed) && ["enter", "backspace"].contains(&k.key.as_str()) { return; }
         if let Some(o) = &mut self.offer && !word {
             let n = o.list.len();
             match k.key.as_str() {

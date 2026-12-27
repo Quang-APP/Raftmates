@@ -60,6 +60,8 @@ pub enum Notice {
     Unseated { room: Option<Id>, why: String },
     SignedOut,
     Restored,
+    /// The list of my spaces is not what it was.
+    Spaces,
     /// The server runs a newer build, so there may be a newer app.
     NewBuild,
 }
@@ -153,6 +155,13 @@ impl Engine {
         if let Some(h) = self.http.clone() && !self.alone { io::run(move || h.post("logout", &json!({}))); }
         self.forget();
     }
+    /// For tests without a server: an address, and what came over the line.
+    #[doc(hidden)]
+    pub fn reach(&mut self, url: &str) { self.http = Some(Http::new(url, None)); }
+    #[doc(hidden)]
+    pub fn told(&self, s: String) -> Event { Event::Live(self.line, News::Text(s)) }
+    /// Signs out and takes the whole folder away, for a space that is no longer mine.
+    pub fn abandon(&mut self) { self.forget(); self.writer.remove(self.dir.clone()); }
     fn forget(&mut self) {
         self.turn += 1;
         self.line += 1;
@@ -235,6 +244,8 @@ impl Engine {
             Event::Checked(l, a) if l == line => match a {
                 Ok(v) if v["me"].is_null() => self.locked_out(),
                 Ok(_) => { if self.net == Net::Quota { self.net = Net::Connecting; } self.connect(); vec![] }
+                // The whole group was deleted.
+                Err(e) if e.status == 404 && e.code == "gone" => self.locked_out(),
                 Err(e) => { self.net = if e.code == "quota" { Net::Quota } else { Net::Offline }; self.tries += 1; self.check_later(); vec![] }
             },
             Event::Full(u, a) if u == turn => match a {
@@ -243,7 +254,7 @@ impl Engine {
                     if let (Some(full), Some(seq)) = (v["full"].as_object(), v["seq"].as_i64()) { self.store.reset(me, seq, full); self.phase = Phase::Ready; self.loading.clear(); self.paging.clear(); self.online(); self.save(); if let Some(i) = self.place.0 { self.load(i, true); } }
                     vec![]
                 }
-                Err(e) if e.status == 401 => self.locked_out(),
+                Err(e) if e.status == 401 || e.status == 404 && e.code == "gone" => self.locked_out(),
                 Err(e) => { if e.code == "quota" { self.net = Net::Quota; } else if e.offline() { self.net = Net::Offline; } self.socket = None; self.line += 1; self.tries += 1; self.check_later(); vec![] }
             },
             Event::Sent(u, id, a) if u == turn => self.sent(id, a),
@@ -320,6 +331,7 @@ impl Engine {
                     Some("no") => { let room = m["room"].as_str().and_then(Id::parse); if self.seat.as_ref().is_some_and(|s| Some(s.0) == room) { self.seat = None; out.push(Notice::Unseated { room, why: m["why"].as_str().unwrap_or("").into() }); } }
                     Some("read") => if let (Some(user), Some(room), Some(n)) = (m["u"].as_str().and_then(Id::parse), m["room"].as_str().and_then(Id::parse), m["n"].as_i64()) { self.store.read_by(room, user, n); },
                     Some("cur") => if let (Some(user), Some(page), Some(x), Some(y)) = (m["u"].as_str().and_then(Id::parse), m["page"].as_str().and_then(Id::parse), m["x"].as_f64(), m["y"].as_f64()) { out.push(Notice::Points { page, user, x: x as f32, y: y as f32 }); },
+                    Some("spaces") => out.push(Notice::Spaces),
                     Some("resync") => { if m["restored"].as_bool().unwrap_or(false) { out.push(Notice::Restored); } self.resync(); }
                     _ => {}
                 }

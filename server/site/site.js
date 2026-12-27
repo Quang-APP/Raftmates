@@ -4,7 +4,8 @@ if (!vi) {
   document.documentElement.lang = "en"; $("lead").textContent = "Your group's work, in one app."; $("open").textContent = "Open in the Raftmates app"; $("copy").textContent = "Copy";
   $("hint").textContent = "No app yet? Download it below, then paste this link into it."; $("missing").textContent = "The downloads have not been put here yet.";
 }
-const kind = location.pathname.split("/")[1], titles = { join: t("You're invited", "Bạn được mời vào nhóm"), reset: t("Set a new password", "Đặt mật khẩu mới"), setup: t("Set up your group", "Tạo nhóm"), recover: t("Get back into your account", "Lấy lại tài khoản"), page: t("A document of the group", "Một trang tài liệu của nhóm"), chat: t("A message in the group chat", "Một tin nhắn trong chat của nhóm"), issue: decodeURIComponent(location.pathname.split("/")[2] ?? "") };
+// A space of its own on the same server stands behind /s/<id>.
+const parts = location.pathname.replace(/^\/s\/[0-9a-z]{16}(?=\/|$)/, "").split("/"), kind = parts[1], titles = { join: t("You're invited", "Bạn được mời vào nhóm"), reset: t("Set a new password", "Đặt mật khẩu mới"), setup: t("Set up your group", "Tạo nhóm"), recover: t("Get back into your account", "Lấy lại tài khoản"), page: t("A document of the group", "Một trang tài liệu của nhóm"), chat: t("A message in the group chat", "Một tin nhắn trong chat của nhóm"), issue: decodeURIComponent(parts[2] ?? "") };
 if (Object.hasOwn(titles, kind)) {
   $("title").textContent = titles[kind]; $("link").hidden = false; $("text").value = location.href;
   $("open").href = "raftmates://" + location.host + location.pathname + location.hash;

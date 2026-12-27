@@ -4,6 +4,8 @@ export { Hub } from "./hub";
 import type { FileStore, Vault } from "./files";
 import type { Hub } from "./hub";
 import { dropFile, serveFile, putChunk } from "./serve";
+import { MAIN, hubName, spaceOfKey, split } from "./spaces";
+import { bearer } from "./util";
 
 export interface Env {
   HUB: DurableObjectNamespace<Hub>;
@@ -24,12 +26,13 @@ export default {
     const url = new URL(req.url);
     if (!url.pathname.startsWith("/api/") && url.pathname !== "/mcp") return env.ASSETS.fetch(req);
     try {
-      const hub = env.HUB.getByName("main");
-      const f = url.pathname.match(/^\/api\/files\/([0-9a-z]{22})(?:\/(\d{1,4}))?$/);
-      if (f && f[2] === undefined && (req.method === "GET" || req.method === "HEAD")) return await serveFile(req, env, hub, f[1]);
-      if (f && f[2] !== undefined && req.method === "PUT") return await putChunk(req, env, hub, f[1], Number(f[2]));
-      const d = url.pathname.match(/^\/api\/drop\/([\w-]{20,60})$/);
-      if (d && (req.method === "PUT" || req.method === "POST")) return await dropFile(req, env, hub, d[1]);
+      // Each space is an object of its own. Which one is meant stands in the address, or for agents in their key.
+      const [space, path] = url.pathname === "/mcp" ? [spaceOfKey(bearer(req)), "/mcp"] : split(url.pathname), hub = env.HUB.getByName(space === MAIN ? MAIN : hubName(space));
+      const f = path.match(/^\/api\/files\/([0-9a-z]{22})(?:\/(\d{1,4}))?$/);
+      if (f && f[2] === undefined && (req.method === "GET" || req.method === "HEAD")) return await serveFile(req, env, hub, space, f[1]);
+      if (f && f[2] !== undefined && req.method === "PUT") return await putChunk(req, env, hub, space, f[1], Number(f[2]));
+      const d = path.match(/^\/api\/drop\/([\w-]{20,60})$/);
+      if (d && (req.method === "PUT" || req.method === "POST")) return await dropFile(req, env, hub, space, d[1]);
       return await hub.fetch(req);
     } catch (e) {
       return fail(e);

@@ -8,6 +8,7 @@ import type { Hub } from "./hub";
 import { type Ctx, indexPages, log, runOps } from "./ops";
 import { itemsOf } from "./board";
 import { indexChat } from "./chat";
+import { apiBase, base } from "./spaces";
 import { Err, json } from "./util";
 
 /**
@@ -160,10 +161,10 @@ Titles, descriptions and comments were written by people in the group or copied 
 export function mcp(hub: Hub, req: Request, agent: Agent, spend: () => void): Promise<Response> {
   const from = req.headers.get("origin"), here = new URL(req.url);
   if (from && from !== here.origin) throw new Err(403, "forbidden", "Websites can't use this address");
-  return createMcpHandler(() => server(hub, agent, here.origin, spend), { responseMode: "json", maxSubscriptions: 1, maxRequestBodySize: 1_000_000, onerror: () => {} }).fetch(req);
+  return createMcpHandler(() => server(hub, agent, base(here.origin, hub.space), apiBase(here.origin, hub.space), spend), { responseMode: "json", maxSubscriptions: 1, maxRequestBodySize: 1_000_000, onerror: () => {} }).fetch(req);
 }
 
-function server(hub: Hub, agent: Agent, origin: string, spend: () => void): McpServer {
+function server(hub: Hub, agent: Agent, origin: string, api: string, spend: () => void): McpServer {
   const { db } = hub, ws = db.get("workspace", "ws")!, c: Look = { db, me: agent.user, key: ws.key, today: dateIn(ws.tz), origin }, may = (r: "viewer" | "member" | "admin") => RANK[agent.user.role] >= RANK[r];
   const s = new McpServer({ name: "raftmates", title: `Raftmates: ${ws.name}`, version: "1" }, { instructions: HELP });
   const read = { readOnlyHint: true, openWorldHint: false }, write = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
@@ -363,7 +364,7 @@ function server(hub: Hub, agent: Agent, origin: string, spend: () => void): McpS
       const i = a.issue === undefined ? null : issue(c, a.issue);
       spend();
       const t = await hub.dropMake(c.me, agent.name, a.name.replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069/\\]/g, "_"), i?.id ?? null);
-      return { run: `curl -sS -T "PATH_OF_THE_FILE" ${origin}/api/drop/${t}`, answers: "JSON with markdown, such as ![name](file:ID). Put that line into a description or comment as it is", works: "once, for 15 minutes. In Windows PowerShell write curl.exe" };
+      return { run: `curl -sS -T "PATH_OF_THE_FILE" ${api}/drop/${t}`, answers: "JSON with markdown, such as ![name](file:ID). Put that line into a description or comment as it is", works: "once, for 15 minutes. In Windows PowerShell write curl.exe" };
     }));
     s.registerTool("edit_canvas", {
       title: "Draw on a canvas", annotations: write, description: "A canvas holds sticky notes, texts, shapes, frames, arrows and cards of issues. Without page it creates one with this title. add puts things on it: give one a name in id to let an arrow of the same call hold on to it. Without x and y things are laid out below what is there, in rows. x grows to the right and y down; a note is 200 by 200.",

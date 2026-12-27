@@ -36,12 +36,16 @@ let homes = 0;
 /** One person at one computer, each with an address of its own: limits count by address. */
 export class Client {
   jar = "";
+  /** Where the questions go: another place when this is somebody in a space. */
+  api = "/api/";
   constructor(public url: string, public ip = `10.0.${++homes >> 8}.${homes & 255}`) {}
+  /** The same person in one of their spaces. */
+  in(r: { id: string; token: string }) { const c = new Client(this.url, this.ip); c.jar = r.token; if (r.id !== "main") c.api = `/api/~${r.id}/`; return c; }
   async raw(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<Response> {
     const h: Record<string, string> = { ...(this.jar ? { authorization: "Bearer " + this.jar } : {}), ...headers };
     let b: any = body;
     if (body !== undefined && !(body instanceof Uint8Array) && typeof body !== "string") { b = JSON.stringify(body); h["content-type"] ??= "application/json"; }
-    const r = await net(this.url + "/api/" + path, { method, headers: h, body: b, redirect: "manual" });
+    const r = await net(this.url + this.api + path, { method, headers: h, body: b, redirect: "manual" });
     if (/^(setup|login|join|reset|recover)$/.test(path) && r.ok) this.jar = (await r.clone().json()).token ?? this.jar;
     return r;
   }

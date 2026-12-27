@@ -47,7 +47,7 @@ const PATIENCE: Duration = Duration::from_secs(12);
 
 fn connect(url: &str, token: &str) -> io::Result<WebSocket<Wire>> {
     let bad = |e: &str| io::Error::other(e.to_string());
-    let (scheme, host) = url.split_once("://").ok_or_else(|| bad("address"))?;
+    let (scheme, host) = crate::io::split(url).0.split_once("://").ok_or_else(|| bad("address"))?;
     let tls = scheme == "https";
     let (name, port) = host.rsplit_once(':').and_then(|(h, p)| Some((h, p.parse().ok()?))).unwrap_or((host, if tls { 443 } else { 80 }));
     let mut last = bad("no address");
@@ -60,7 +60,7 @@ fn connect(url: &str, token: &str) -> io::Result<WebSocket<Wire>> {
     let wire = if tls {
         Wire::Tls(Box::new(rustls::StreamOwned::new(crate::tls::client(name).ok_or_else(|| bad("name"))?, tcp)))
     } else { Wire::Plain(tcp) };
-    let mut req = format!("{}://{host}/api/ws", if tls { "wss" } else { "ws" }).into_client_request().map_err(|_| bad("request"))?;
+    let mut req = format!("{}://{}/ws", if tls { "wss" } else { "ws" }, crate::io::api(url).split_once("://").map_or("", |x| x.1)).into_client_request().map_err(|_| bad("request"))?;
     req.headers_mut().insert("authorization", format!("Bearer {token}").parse().map_err(|_| bad("token"))?);
     let config = tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(64 << 20)).max_frame_size(Some(64 << 20));
     let (ws, _) = tungstenite::client::client_with_config(req, wire, Some(config)).map_err(|_| bad("handshake"))?;

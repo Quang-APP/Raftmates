@@ -2,11 +2,12 @@
 //! It opens on made-up data (sample.json) and never touches the network.
 use core::prelude::v1::test;
 use std::{sync::Arc, time::Duration};
+use serde_json::json;
 
 use raftmates_core::{chat as talks, engine::{Engine, Phase}, store::{Cache, Store}, *};
 use gpui::{Entity, Modifiers, MouseButton, Pixels, Point, ScrollDelta, ScrollWheelEvent, TestAppContext, TestDispatcher, VisualTestContext, point, px, size};
 
-use crate::{app::{Be, Prefs, Route, Shell, Tab}, field::{Field, Kind}};
+use crate::{app::{Be, Prefs, Route, Mooring, Shell, Tab}, field::{Field, Kind}};
 
 type Cx = &'static mut VisualTestContext;
 fn context(seed: u64) -> &'static mut TestAppContext {
@@ -19,6 +20,8 @@ fn open_with(seed: u64, signed_in: bool) -> (Entity<Be>, Cx) {
     cx.update(|cx| { cx.text_system().add_fonts(crate::fonts()).unwrap(); });
     let dir = std::env::temp_dir().join(format!("raftmates-ui-{}", Id::new()));
     std::fs::create_dir_all(&dir).unwrap();
+    let root = dir.clone();
+    crate::spaces::begin(&dir, &Prefs::default());
     let (mut e, rx) = Engine::open(dir);
     e.alone = true;
     if signed_in {
@@ -27,9 +30,9 @@ fn open_with(seed: u64, signed_in: bool) -> (Entity<Be>, Cx) {
         e.phase = Phase::Ready;
     }
     let (shell, cx) = cx.add_window_view(move |w, cx| {
-        let be = gpui::AppContext::new(cx, |cx| Be::new(e, rx, { let mut p = Prefs { theme: 1, ..Prefs::default() }; (p.voice.o.input, p.voice.o.output) = (raftmates_call::call::NOTHING.into(), raftmates_call::call::NOTHING.into()); p }, w, cx));
+        let be = gpui::AppContext::new(cx, |cx| Be::new(e, rx, { let mut p = Prefs { theme: 1, ..Prefs::default() }; (p.voice.o.input, p.voice.o.output) = (raftmates_call::call::NOTHING.into(), raftmates_call::call::NOTHING.into()); p }, Mooring { space: String::new(), home: true, front: true }, w, cx));
         crate::set_be(be.downgrade());
-        Shell { be, splash: None }
+        Shell::new(be, root, None, w, cx)
     });
     cx.simulate_resize(size(px(1280.), px(820.)));
     let be = cx.update(|_, cx| shell.read(cx).be.clone());
@@ -952,7 +955,10 @@ const WORDS: [&str; 16] = ["xin chào", "@l", "#ca", ":cười", "/", "**đậm*
 
 thread_local! { static ON_CANVAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
 fn play(seed: u64, steps: usize) {
-    let (mut be, mut cx) = open(seed);
+    // Every other time with several spaces, going from one to another all the while.
+    let begin = |seed: u64, many: bool| if many { let (h, _, _, cx) = fleet(seed); (h, cx) } else { open(seed) };
+    let many = seed % 2 == 1;
+    let (mut be, mut cx) = begin(seed, many);
     let mut d = Dice(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     let mut told: Vec<String> = vec![];
     // What was done last is printed when it breaks, so the same can be done again.
@@ -961,6 +967,11 @@ fn play(seed: u64, steps: usize) {
     let _tell = Tell(&told, seed);
     for _ in 0..steps {
         let what = d.n(100);
+        if many {
+            if d.n(12) == 0 { let id = *d.of(&["main", A, B]); told.push(format!("space {id}")); cx.update(|w, cx| { crate::spaces::switch(id, w, cx); }); }
+            if d.n(25) == 0 && let Some(b) = space(cx, d.of(&[A, B])) && see(&b, cx, |b| b.e.phase == Phase::Ready && b.s().rooms.values().any(|r| &*r.name == "Xàm xí")) { told.push("word from a space".into()); cx = self::told(&b, cx, "alo").0; }
+            cx.run_until_parked(); be = front(cx);
+        }
         match what {
             0..=44 => { let k = *d.of(&KEYS); told.push(k.into()); cx.simulate_keystrokes(k); }
             45..=52 => { let w = *d.of(&WORDS); told.push(format!("type {w:?}")); cx.simulate_input(w); }
@@ -978,8 +989,9 @@ fn play(seed: u64, steps: usize) {
             _ => { told.push("wait".into()); cx.executor().advance_clock(Duration::from_millis(d.n(3000) as u64)); }
         }
         cx.run_until_parked();
+        if many { be = front(cx); }
         // Signed out by a click on it: come back in.
-        if see(&be, cx, |be| be.e.phase == Phase::Out) { told.push("signed out".into()); (be, cx) = open(seed + told.len() as u64); }
+        if see(&be, cx, |be| be.e.phase == Phase::Out) { told.push("signed out".into()); (be, cx) = begin(seed + told.len() as u64, many); }
         see(&be, cx, |be| { let s = be.s(); for i in s.issues.values() { assert!(s.statuses.contains_key(&i.status_id), "an issue without a status"); } });
     }
 }
@@ -1306,5 +1318,197 @@ fn an_app_is_chosen_to_share() {
     cx = keys(cx, "enter");
     assert!(see(&be, cx, |be| be.dialog.is_none()));
     be.update_in(cx, |be, _, cx| calls::leave(be, true, cx));
+    let _ = cx;
+}
+
+// ---- several spaces in one window
+const A: &str = "aaaaaaaaaaaaaaaa";
+const B: &str = "bbbbbbbbbbbbbbbb";
+fn front(cx: &mut VisualTestContext) -> Entity<Be> { cx.update(|_, cx| crate::spaces::shell().unwrap().read(cx).be.clone()) }
+fn space(cx: &mut VisualTestContext, id: &str) -> Option<Entity<Be>> { cx.update(|_, cx| crate::spaces::shell().unwrap().read(cx).fleet.l.iter().find(|b| b.id == id).and_then(|b| b.be.clone())) }
+fn names(cx: &mut VisualTestContext) -> Vec<String> { cx.update(|_, cx| crate::spaces::shell().unwrap().read(cx).fleet.l.iter().map(|b| b.name.clone()).collect()) }
+fn unread(cx: &mut VisualTestContext, i: usize) -> usize { cx.update(|_, cx| crate::spaces::shell().unwrap().read(cx).fleet.l[i].unread) }
+fn switch(cx: Cx, id: &str) -> Cx { let id = id.to_string(); cx.update(|w, cx| { crate::spaces::switch(&id, w, cx); }); rest(cx) }
+/// Home with two more spaces, each with data of its own and a name of its own.
+fn fleet(seed: u64) -> (Entity<Be>, Entity<Be>, Entity<Be>, Cx) {
+    let (home, cx) = open(seed);
+    home.update(cx, |be, _| be.e.reach("https://a.vn"));
+    let v = json!({"here": "main", "spaces": [{"id": A, "name": "Dự án riêng", "key": "DAR", "role": "owner", "people": 1, "locked": false}, {"id": B, "name": "Board games", "key": "BG", "role": "member", "people": 3, "locked": false}]});
+    cx.update(|w, cx| crate::spaces::told(&v, w, cx));
+    let mut l = vec![];
+    for (id, name) in [(A, "Dự án riêng"), (B, "Board games")] {
+        let me = see(&home, cx, |be| be.me().unwrap());
+        cx.update(|w, cx| crate::spaces::settle_in(id, name, "X", &json!({"id": id, "me": me, "token": "t"}), w, cx)).unwrap();
+        let be = space(cx, id).unwrap();
+        be.update_in(cx, |be, w, cx| {
+            let mut c: Cache = serde_json::from_str(include_str!("sample.json")).unwrap();
+            c.me = me;
+            be.e.store = Store::from_cache(c, vec![]);
+            let was = std::mem::replace(&mut be.e.phase, Phase::Ready);
+            be.e.step(act::set("workspace", Id::WS, json!({"name": name})));
+            be.settle(was, w, cx);
+            cx.notify();
+        });
+        l.push(be);
+    }
+    let cx = rest(cx);
+    (home, l[0].clone(), l[1].clone(), cx)
+}
+
+#[test]
+fn spaces_stand_side_by_side() {
+    let (home, a, b, mut cx) = fleet(91);
+    assert_eq!(names(cx)[1..], ["Dự án riêng", "Board games"]);
+    assert!(front(cx) == home && see(&home, cx, |b| b.front && b.home) && !see(&a, cx, |b| b.front || b.home));
+    // What is open in one stays open while I am in another, to the last letter.
+    cx = keys(cx, "c"); cx = write(cx, "Dở dang");
+    let i = see(&home, cx, |be| be.s().issues.values().next().unwrap().id);
+    cx = keys(cx, "alt-2");
+    assert!(front(cx) == a && see(&a, cx, |b| b.front && b.draft.is_none() && b.route == Route::Home));
+    cx = keys(cx, "g a"); assert!(see(&a, cx, |b| b.route == Route::All) && see(&home, cx, |b| b.route == Route::Home));
+    cx = keys(cx, "alt-3 g d"); assert!(front(cx) == b && see(&b, cx, |b| b.route == Route::Docs) && see(&a, cx, |b| b.route == Route::All));
+    cx = keys(cx, "alt-9"); assert!(front(cx) == b, "there is no ninth");
+    cx = keys(cx, "alt-1");
+    assert!(front(cx) == home && home.read_with(cx, |be, cx| be.draft.as_ref().is_some_and(|d| d.title.read(cx).text() == "Dở dang")));
+    cx = keys(cx, "escape");
+    // Something done here is done here alone.
+    be_title(&home, cx, i, "Đổi ở nhóm đầu");
+    assert!(see(&home, cx, |b| &*b.s().issues[&i].title == "Đổi ở nhóm đầu") && see(&a, cx, |b| &*b.s().issues[&i].title != "Đổi ở nhóm đầu"));
+    // Every page of every space draws, also right after coming from another.
+    for id in [A, B, "main"] { cx = switch(cx, id); let be = front(cx); for r in [Route::Home, Route::Inbox, Route::Chat, Route::Settings(Tab::Me), Route::Settings(Tab::People), Route::Settings(Tab::Group)] { cx = go(&be, cx, r); } }
+}
+fn be_title(be: &Entity<Be>, cx: &mut VisualTestContext, i: Id, s: &str) { let s = s.to_string(); be.update_in(cx, |be, w, cx| be.act(act::set("issue", i, json!({"title": s})), w, cx)); cx.run_until_parked(); }
+
+#[test]
+fn settings_are_shared_and_habits_are_not() {
+    let (home, a, _, mut cx) = fleet(92);
+    cx = switch(cx, A);
+    a.update_in(cx, |be, w, cx| { crate::settings::set_theme(be, 2, w, cx); be.prefs.mute = true; be.prefs.recent = vec![Id::new()]; be.prefs.shut.insert("x".into()); be.save_prefs(); });
+    cx = switch(cx, "main");
+    assert!(see(&home, cx, |b| b.prefs.theme == 2 && b.prefs.mute && b.prefs.recent.is_empty() && b.prefs.shut.is_empty() && b.prefs.space.is_empty()));
+    // On disk home's file reads as it always did, so an older app finds what it knows.
+    let (root, dir) = (see(&home, cx, |b| b.e.dir().clone()), see(&a, cx, |b| b.e.dir().clone()));
+    assert_eq!(dir, root.join("s").join(A));
+    let p: Prefs = raftmates_core::disk::load(&root.join("prefs.json")).unwrap(); assert!(p.theme == 2 && p.mute && p.recent.is_empty());
+    let p: Prefs = raftmates_core::disk::load(&dir.join("prefs.json")).unwrap(); assert!(p.recent.len() == 1 && p.shut.contains("x"));
+    // One behind that writes down something of its own doesn't bring old settings back.
+    home.update_in(cx, |be, _, _| { be.prefs.volume = 2; be.save_prefs(); });
+    a.update_in(cx, |be, _, _| { be.prefs.shut.insert("y".into()); be.save_prefs(); });
+    let p: Prefs = raftmates_core::disk::load(&root.join("prefs.json")).unwrap(); assert!(p.volume == 2 && !p.shut.contains("y"));
+    // The space in front is the one to begin with next time, once it has a session.
+    cx = switch(cx, A);
+    let p: Prefs = raftmates_core::disk::load(&root.join("prefs.json")).unwrap(); assert_eq!(p.space, A);
+    let s = dir.join("session.json"); for _ in 0..200 { if s.is_file() { break; } std::thread::sleep(Duration::from_millis(10)); }
+    assert_eq!(crate::spaces::first(&root, &p), Some(dir));
+    assert_eq!(crate::spaces::first(&root, &Prefs { space: "../../etc".into(), ..p }), None);
+    let _ = cx;
+}
+
+/// Somebody else says something in a room of a space.
+fn told(be: &Entity<Be>, cx: Cx, body: &str) -> (Cx, Id) {
+    let r = room(be, cx, "Xàm xí");
+    let who = see(be, cx, |be| be.s().users.values().find(|u| Some(u.id) != be.me()).unwrap().handle.to_string());
+    let (cx, _) = hears(be, cx, r, &who, body, json!({}));
+    (cx, r)
+}
+#[test]
+fn news_from_a_space_behind() {
+    let (home, a, _, mut cx) = fleet(93);
+    cx.update(|w, _| w.activate_window()); cx = rest(cx);
+    cx = keys(cx, "c"); cx = write(cx, "Đang gõ");
+    let r = room(&a, cx, "Xàm xí"); a.update_in(cx, |be, _, cx| { let n = be.s().rooms[&r].n; be.e.read_to(r, n); cx.notify(); }); cx = rest(cx);
+    let before = unread(cx, 1);
+    let (c, room) = told(&a, cx, "có tin mới"); cx = c;
+    assert_eq!(unread(cx, 1), before + 1);
+    // It is said here, with the name of the space, and it does not take the keys away.
+    assert!(see(&home, cx, |b| b.toasts.iter().any(|t| t.space.as_deref() == Some(A) && t.open == Some(room) && t.text.starts_with("Dự án riêng · "))), "{:?}", see(&home, cx, |b| b.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>()));
+    assert!(see(&a, cx, |b| b.toasts.is_empty()));
+    cx = write(cx, " tiếp"); assert!(home.read_with(cx, |be, cx| be.draft.as_ref().unwrap().title.read(cx).text() == "Đang gõ tiếp"));
+    // And it leads there.
+    cx = keys(cx, "escape");
+    home.update_in(cx, |_, w, cx| crate::spaces::open_there(A.into(), room, None, w, cx)); cx = rest(cx);
+    assert!(front(cx) == a && see(&a, cx, |b| b.route == Route::Room(room)));
+    // While I read along there, nothing piles up.
+    let (c, _) = told(&a, cx, "đang đọc đây"); cx = c; assert!(see(&a, cx, |b| b.toasts.is_empty()));
+    let _ = cx;
+}
+#[test]
+fn a_call_goes_on_while_i_look_elsewhere() {
+    let (home, a, b, mut cx) = fleet(94);
+    for x in [&home, &a, &b] { x.update(cx, |be, _| be.e.net = raftmates_core::engine::Net::Online); }
+    let room = |be: &Entity<Be>, cx: &mut VisualTestContext| see(be, cx, |be| raftmates_core::chat::rooms(be.s(), false).into_iter().find(|r| r.kind == RoomKind::Room).unwrap().id);
+    let (ra, rb) = (room(&a, cx), room(&b, cx));
+    cx = switch(cx, A);
+    a.update_in(cx, |be, w, cx| crate::calls::join(be, ra, w, cx)); cx = rest(cx);
+    cx = switch(cx, "main");
+    assert!(see(&a, cx, |b| b.calls.now.is_some()) && see(&home, cx, |b| b.calls.now.is_none()));
+    // Its buttons stand in the sidebar here, and its keys work.
+    assert!(cx.update(|_, _| crate::ui::spot_of("ws")).is_some());
+    cx = keys(cx, "ctrl-shift-m"); assert!(see(&a, cx, |b| b.calls.now.as_ref().unwrap().mute));
+    // One call at a time, whichever space it is in.
+    cx = switch(cx, B);
+    b.update_in(cx, |be, w, cx| crate::calls::join(be, rb, w, cx)); cx = rest(cx);
+    assert!(see(&a, cx, |b| b.calls.now.is_none()) && see(&b, cx, |b| b.calls.now.is_some()));
+    // Somebody calls in another space: it can be answered from here, and that leads there.
+    let (dm, who) = see(&a, cx, |be| { let me = be.me(); let who = *be.s().users.keys().find(|u| Some(**u) != me).unwrap(); let (id, st) = raftmates_core::chat::direct(be.s(), who).unwrap(); ((id, st), who) });
+    a.update_in(cx, |be, _, _| if let Some(s) = dm.1 { be.e.step(s); });
+    let line = json!({"t": "calls", "pass": true, "calls": [{"room": dm.0, "at": date::now(), "by": who, "who": [{"u": who, "leg": "xxxxx", "f": ""}]}]}).to_string();
+    a.update_in(cx, |be, w, cx| be.hear_line(line, w, cx)); cx = rest(cx);
+    assert!(see(&a, cx, |b| b.calls.ring.is_some()));
+    cx = keys(cx, "ctrl-shift-enter");
+    assert!(front(cx) == a); assert!(see(&b, cx, |b| b.calls.now.is_none())); assert_eq!(see(&a, cx, |b| b.calls.now.as_ref().map(|n| n.room)), Some(dm.0), "{:?}", see(&a, cx, |b| (b.e.net, b.toasts.iter().map(|t| t.text.clone()).collect::<Vec<_>>(), b.s().rooms.contains_key(&dm.0))));
+    a.update(cx, |be, cx| crate::calls::leave(be, true, cx)); let _ = rest(cx);
+}
+#[test]
+fn a_space_that_is_gone_leaves_nothing() {
+    let (home, a, _, mut cx) = fleet(95);
+    let dir = see(&a, cx, |b| b.e.dir().clone());
+    cx = switch(cx, A);
+    // I was taken out while it was in front.
+    let v = json!({"here": "main", "spaces": [{"id": B, "name": "Board games", "key": "BG", "role": "member", "people": 3, "locked": false}]});
+    cx.update(|w, cx| crate::spaces::told(&v, w, cx)); cx = rest(cx);
+    assert!(front(cx) == home && names(cx).len() == 2 && space(cx, A).is_none());
+    assert!(see(&home, cx, |b| b.toasts.iter().any(|t| t.text.contains("Dự án riêng"))));
+    drop(a); cx = rest(cx);
+    for _ in 0..200 { if !dir.exists() { break; } std::thread::sleep(Duration::from_millis(10)); }
+    assert!(!dir.exists(), "nothing of it stays on this computer");
+    // A list that can't be read, or a strange id, changes nothing.
+    for v in [json!({}), json!({"spaces": [{"id": B}, {"id": "../../x"}, {"id": 7}]})] { cx.update(|w, cx| crate::spaces::told(&v, w, cx)); } cx = rest(cx);
+    assert_eq!(names(cx).len(), 2);
+    // Signing out anywhere signs out everywhere.
+    cx = switch(cx, B); let b = front(cx); let dir = see(&b, cx, |b| b.e.dir().clone());
+    b.update_in(cx, |be, w, cx| crate::settings::sign_out(be, w, cx)); cx = rest(cx); cx = keys(cx, "enter"); drop(b); cx = rest(cx);
+    assert!(front(cx) == home && names(cx).len() == 1 && see(&home, cx, |b| b.e.phase == Phase::Out && b.door.is_some()));
+    for _ in 0..200 { if !dir.exists() { break; } std::thread::sleep(Duration::from_millis(10)); }
+    assert!(!dir.exists());
+}
+#[test]
+fn a_locked_space_asks_for_the_old_password() {
+    let (home, a, _, mut cx) = fleet(96);
+    let lock = |on: bool| json!({"spaces": [{"id": A, "name": "", "key": "", "role": "owner", "people": 0, "locked": on}, {"id": B, "name": "Board games", "key": "BG", "locked": false}]});
+    cx.update(|w, cx| crate::spaces::told(&lock(true), w, cx));
+    assert_eq!(names(cx)[1], "Dự án riêng", "its name is known from before");
+    a.update_in(cx, |be, w, cx| { let was = be.e.phase; be.e.sign_out(); be.settle(was, w, cx); }); cx = rest(cx);
+    assert!(front(cx) == home && see(&home, cx, |b| b.door.is_none()));
+    cx = switch(cx, A);
+    assert!(see(&a, cx, |b| b.door.as_ref().is_some_and(|d| d.step == crate::auth::Step::Locked)));
+    cx = write(cx, "mật khẩu cũ"); cx = keys(cx, "enter");
+    assert!(see(&a, cx, |b| b.door.as_ref().is_some_and(|d| !d.busy)), "home has no connection here, so it can be tried again");
+    cx = keys(cx, "alt-1"); let _ = cx;
+}
+#[test]
+fn making_one_and_going_in_by_a_link() {
+    assert_eq!(["Board games", "Dự án riêng", "Game", "Đá", "2 bạn", "🎮", "a b c d e f"].map(crate::spaces::key_of), ["BG", "DAR", "GAM", "DA", "B", "RM", "ABCD"]);
+    let (home, a, _, mut cx) = fleet(97);
+    home.update_in(cx, crate::spaces::create); cx = rest(cx);
+    cx = keys(cx, "enter");
+    assert!(see(&home, cx, |b| matches!(&b.dialog, Some(crate::dialogs::Dialog::Form(f)) if f.error.is_some() && !f.busy)), "it needs a name");
+    cx = keys(cx, "escape");
+    // A link to something in another space of mine opens there. A stranger's server stays shut.
+    let i = see(&a, cx, |b| { let s = b.s(); b.e.store.issue_key(s.issues.values().find(|i| i.trashed_at.is_none()).unwrap()) });
+    home.update_in(cx, |be, w, cx| be.outside(&format!("raftmates://a.vn/s/{A}/issue/{i}"), w, cx)); cx = rest(cx);
+    assert!(front(cx) == a && see(&a, cx, |b| matches!(b.route, Route::Issue(_))));
+    a.update_in(cx, |be, w, cx| be.outside(&format!("raftmates://b.vn/s/{B}/issue/{i}"), w, cx)); cx = rest(cx);
+    assert!(front(cx) == a && see(&a, cx, |b| b.toasts.iter().any(|t| t.bad)));
     let _ = cx;
 }

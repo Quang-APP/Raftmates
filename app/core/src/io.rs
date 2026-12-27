@@ -32,7 +32,7 @@ pub fn run<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Reply<T
     rx
 }
 
-/// The address of a group's server, checked. Plain http is only for this computer.
+/// The address of a group: its server, checked, and `/s/<id>` behind it when it is one of the spaces there. Plain http is only for this computer.
 pub fn server_url(s: &str) -> Option<String> {
     let s = s.trim();
     let s = s.strip_prefix("raftmates://").or_else(|| s.strip_prefix("be://")).map_or_else(|| s.to_string(), |r| format!("{}://{r}", if local(r) { "http" } else { "https" }));
@@ -41,8 +41,19 @@ pub fn server_url(s: &str) -> Option<String> {
     let host = rest.split(['/', '#', '?']).next()?.to_ascii_lowercase();
     let name = host.rsplit_once(':').map_or(host.as_str(), |(h, p)| if p.parse::<u16>().is_ok() { h } else { "" });
     let ok = !name.is_empty() && name.len() < 254 && name.split('.').all(|p| !p.is_empty() && p.len() < 64 && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')) && (name.contains('.') || local(name));
-    (ok && (scheme == "https" || scheme == "http" && local(&host))).then(|| format!("{scheme}://{host}"))
+    (ok && (scheme == "https" || scheme == "http" && local(&host))).then(|| match space_in(&rest[host.len()..]) { Some(id) => format!("{scheme}://{host}/s/{id}"), None => format!("{scheme}://{host}") })
 }
+/// The id of a space at the beginning of a path.
+fn space_in(path: &str) -> Option<&str> { path.strip_prefix("/s/")?.split(['/', '#', '?']).next().filter(|s| is_space(s)) }
+pub fn is_space(s: &str) -> bool { s.len() == 16 && s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit()) }
+/// The group a server began with.
+pub const MAIN: &str = "main";
+/// A group's address in two: the server, and which of the groups there.
+pub fn split(url: &str) -> (&str, &str) { url.split_once("/s/").map_or((url, MAIN), |(h, s)| (h, s)) }
+/// The address of another group on the same server.
+pub fn beside(url: &str, space: &str) -> String { let h = split(url).0; if space == MAIN { h.into() } else { format!("{h}/s/{space}") } }
+/// Where the questions about a group go.
+pub fn api(url: &str) -> String { let (h, s) = split(url); if s == MAIN { format!("{h}/api") } else { format!("{h}/api/~{s}") } }
 fn local(h: &str) -> bool { let h = h.split(['/', '#', '?', ':']).next().unwrap_or(""); h == "localhost" || h == "127.0.0.1" }
 
 /// What a link asks for: `https://host/join#TOKEN`, `raftmates://host/issue/BE-12` and so on.
@@ -52,6 +63,7 @@ pub fn read_link(s: &str) -> Option<(String, Way)> {
     let url = server_url(s)?;
     let rest = s.trim().split_once("://").map_or(s.trim(), |x| x.1);
     let path = rest.split_once('/').map_or("", |x| x.1);
+    let path = if split(&url).1 == MAIN { path } else { &path[18..] };
     let (path, token) = path.split_once('#').unwrap_or((path, ""));
     let token = token.trim();
     let good = (8..=100).contains(&token.len()) || path.trim_end_matches('/') == "setup" && !token.is_empty();
@@ -99,13 +111,13 @@ impl Http {
         Err(ApiError { status, code: if code.is_empty() { "server".into() } else { code }, message, extra: m })
     }
     fn auth<B>(&self, r: ureq::RequestBuilder<B>) -> ureq::RequestBuilder<B> { match &self.token { Some(t) => r.header("authorization", format!("Bearer {t}")), None => r } }
-    pub fn get(&self, path: &str) -> Answer { self.read(self.auth(self.agent.get(format!("{}/api/{path}", self.url))).call()) }
-    pub fn delete(&self, path: &str) -> Answer { self.read(self.auth(self.agent.delete(format!("{}/api/{path}", self.url))).call()) }
-    pub fn post(&self, path: &str, body: &Value) -> Answer { self.read(self.auth(self.agent.post(format!("{}/api/{path}", self.url))).content_type("application/json").send(body.to_string().as_bytes())) }
+    pub fn get(&self, path: &str) -> Answer { self.read(self.auth(self.agent.get(format!("{}/{path}", api(&self.url)))).call()) }
+    pub fn delete(&self, path: &str) -> Answer { self.read(self.auth(self.agent.delete(format!("{}/{path}", api(&self.url)))).call()) }
+    pub fn post(&self, path: &str, body: &Value) -> Answer { self.read(self.auth(self.agent.post(format!("{}/{path}", api(&self.url)))).content_type("application/json").send(body.to_string().as_bytes())) }
 
     /// Fetches bytes, for a picture or a file. `tell` hears how much has come.
     pub fn bytes(&self, path: &str, limit: u64, tell: &dyn Fn(u64)) -> Result<Vec<u8>, ApiError> {
-        let mut r = self.auth(self.agent.get(format!("{}/{path}", self.url))).call().map_err(|_| ApiError::new(0, "network"))?;
+        let mut r = self.auth(self.agent.get(match path.strip_prefix("api/") { Some(p) => format!("{}/{p}", api(&self.url)), None => format!("{}/{path}", split(&self.url).0) })).call().map_err(|_| ApiError::new(0, "network"))?;
         if r.status().as_u16() != 200 { let status = r.status().as_u16(); return Err(self.read(Ok(r)).err().unwrap_or(ApiError::new(status, "server"))); }
         let want = r.headers().get("content-length").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<u64>().ok());
         if want.is_some_and(|w| w > limit) { return Err(ApiError::new(413, "too_large")); }
@@ -120,8 +132,8 @@ impl Http {
         if want.is_some_and(|w| w != out.len() as u64) { return Err(ApiError::new(0, "network")); }
         Ok(out)
     }
-    /// A file from the web page of the group, such as the news about a newer app.
-    pub fn plain(&self, path: &str) -> Answer { self.read(self.agent.get(format!("{}/{path}", self.url)).call()) }
+    /// A file from the web page of the server, such as the news about a newer app.
+    pub fn plain(&self, path: &str) -> Answer { self.read(self.agent.get(format!("{}/{path}", split(&self.url).0)).call()) }
 
     /// Sends a file in pieces. A dropped connection picks up at the piece that broke, not at the start.
     pub fn upload(&self, id: Id, data: &[u8], meta: Map<String, Value>, progress: &Progress, query: &str) -> Answer {
@@ -137,7 +149,7 @@ impl Http {
             patient(progress, || {
                 progress.sent.store(before, Relaxed);
                 let mut body = Counted { data: part, progress };
-                let r = self.auth(self.agent.put(format!("{}/api/files/{id}/{n}", self.url))).header("content-length", part.len().to_string()).header("content-type", "application/octet-stream").send(ureq::SendBody::from_reader(&mut body));
+                let r = self.auth(self.agent.put(format!("{}/files/{id}/{n}", api(&self.url)))).header("content-length", part.len().to_string()).header("content-type", "application/octet-stream").send(ureq::SendBody::from_reader(&mut body));
                 if progress.stop.load(Relaxed) { return Err(ApiError::new(0, "stopped")); }
                 self.read(r)
             })?;
@@ -193,6 +205,15 @@ mod tests {
         assert_eq!(read_link("a.vn"), Some((u, Way::Home)));
         assert_eq!(read_link("localhost:8787/setup#dev"), Some(("http://localhost:8787".into(), Way::Setup("dev".into()))));
         for s in ["https://a.vn/join", "https://a.vn/join#a b c d e f", "https://a.vn/xyz", "", "xin chào"] { assert_eq!(read_link(s), None, "{s}"); }
+        let (id, s) = ("0123456789abcdef", "https://a.vn/s/0123456789abcdef".to_string());
+        assert_eq!(read_link(&format!("raftmates://a.vn/s/{id}/join#abcDEF_-123")), Some((s.clone(), Way::Join("abcDEF_-123".into()))));
+        assert_eq!(read_link(&format!("{s}/issue/BE-12")), Some((s.clone(), Way::Issue("BE-12".into()))));
+        for x in ["", "/", "#", "/#x"] { assert_eq!(read_link(&format!("{s}{x}")), Some((s.clone(), Way::Home)), "{x}"); }
+        assert_eq!(server_url(&format!("A.vn/s/{id}/chat/x")), Some(s.clone()));
+        for x in ["https://a.vn/s/0123456789abcde", "https://a.vn/s/0123456789ABCDEF/join#abcDEF_-123", "https://a.vn/s/0123456789abcdef0/join#abcDEF_-123", "https://a.vn/s//join#abcDEF_-123"] { assert_eq!(read_link(x), None, "{x}"); }
+        assert_eq!((split(&s), split("https://a.vn")), (("https://a.vn", id), ("https://a.vn", MAIN)));
+        assert_eq!((api(&s), api("https://a.vn")), (format!("https://a.vn/api/~{id}"), "https://a.vn/api".into()));
+        assert_eq!((beside(&s, MAIN), beside("https://a.vn", id), beside(&s, id)), ("https://a.vn".into(), s.clone(), s));
         assert_eq!(encode("a b/ế?"), "a%20b%2F%E1%BA%BF%3F");
     }
     #[test]

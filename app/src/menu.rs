@@ -10,7 +10,7 @@ use crate::{app::*, dialogs::{Dialog, confirm}, field::*, icons::Icon, theme::*,
 
 pub type Act = Rc<dyn Fn(&mut Be, &mut Window, &mut Context<Be>)>;
 #[derive(Clone)]
-pub enum Sign { None, Icon(Icon, Hsla), Emoji(Str), Dot(Hsla), Person(Option<std::sync::Arc<User>>), Status(StatusType, Hsla, f32), Priority(u8) }
+pub enum Sign { None, Icon(Icon, Hsla), Emoji(Str), Dot(Hsla), Person(Option<std::sync::Arc<User>>), Status(StatusType, Hsla, f32), Priority(u8), Space(SharedString, SharedString) }
 impl Sign {
     pub fn show(&self, size: f32) -> AnyElement {
         match self {
@@ -20,6 +20,7 @@ impl Sign {
             Sign::Dot(c) => row().justify_center().size(px(size)).child(dot(*c, size * 0.62)).into_any_element(),
             Sign::Person(u) => avatar(u.as_deref(), size + 3.).into_any_element(),
             Sign::Status(k, c, p) => status_glyph(*k, *c, *p, size),
+            Sign::Space(id, name) => crate::spaces::sign(id, name, size + 3.),
             Sign::Priority(p) => priority_glyph(*p, size),
         }
     }
@@ -138,6 +139,7 @@ impl Be {
         let mut list = div().id("menu-list").track_scroll(&scroll).flex().flex_col().p(px(5.)).max_h(px(tall)).overflow_y_scroll();
         if items.is_empty() { list = list.child(div().p(px(10.)).text_color(c.ink3).child(t("Nothing found", "Không tìm thấy"))); }
         for (i, it) in items.into_iter().enumerate() {
+            if it.head && it.label.is_empty() { if i > 0 { list = list.child(div().flex_none().h(px(1.)).mx(px(6.)).my(px(5.)).bg(th().line)); } continue; }
             if it.head { list = list.child(div().flex_none().px(px(9.)).pt(px(if i == 0 { 4. } else { 10. })).pb(px(4.)).child(small_title(it.label))); continue; }
             if it.label.is_empty() { list = list.child(div().flex_none().h(px(1.)).my(px(5.)).mx(px(4.)).bg(c.line)); continue; }
             let ink = if it.bad { c.bad } else { c.ink };
@@ -407,7 +409,8 @@ fn deep(be: &mut Be, q: String, window: &mut Window, cx: &mut Context<Be>) {
     }).detach();
 }
 pub fn palette(be: &mut Be, window: &mut Window, cx: &mut Context<Be>) {
-    open(be, Spot::Middle, Some(t("Find an issue, a document, a room, a word somebody wrote, or a command", "Tìm issue, tài liệu, đoạn chat, một chữ ai đó đã viết, hoặc lệnh")), Rc::new(|be, q| {
+    let spaces: Vec<Item> = crate::spaces::items(be, cx).into_iter().filter(|i| !i.head && !i.on).collect();
+    open(be, Spot::Middle, Some(t("Find an issue, a document, a room, a word somebody wrote, or a command", "Tìm issue, tài liệu, đoạn chat, một chữ ai đó đã viết, hoặc lệnh")), Rc::new(move |be, q| {
         let mut v = vec![];
         let near = if q.is_empty() { be.prefs.recent.iter().filter_map(|i| be.s().issues.get(i)).filter(|i| i.trashed_at.is_none()).take(6).cloned().collect() } else { find_issues(be, q, 8) };
         if !near.is_empty() {
@@ -431,6 +434,8 @@ pub fn palette(be: &mut Be, window: &mut Window, cx: &mut Context<Be>) {
                 for (room, id, n, u, at, words) in m.said.iter().take(8).cloned() { let Some(r) = be.s().rooms.get(&room) else { continue }; let who = u.and_then(|u| be.s().users.get(&u)).cloned(); v.push(item(Sign::Person(who), md::plain(&words), move |be, w, cx| { be.go(Route::Room(room), w, cx); crate::chat::jump(be, id, n, cx); }).side(format!("{} · {}", text::truncate(&raftmates_core::chat::title(be.s(), r), 24), date::ago(at, date::now())))); }
             }
         }
+        let to: Vec<Item> = spaces.iter().filter(|i| !q.is_empty() && fits(q, &format!("{} space khong gian", i.label))).cloned().collect();
+        if !to.is_empty() { v.push(head(t("Spaces", "Không gian"))); v.extend(to); }
         let cmds: Vec<Item> = commands(be).into_iter().filter(|(_, w)| fits(q, w)).map(|x| x.0).take(if q.is_empty() { 14 } else { 9 }).collect();
         if !cmds.is_empty() { v.push(head(t("Commands", "Lệnh"))); v.extend(cmds); }
         v
@@ -441,6 +446,7 @@ fn commands(be: &Be) -> Vec<(Item, String)> {
     let mut v = vec![];
     let mut add = |i: Item, words: &str| { let w = format!("{} {words}", i.label); v.push((i, w)); };
     let go = |i: Icon, l: &str, r: Route| icon_item(i, l, move |be, w, cx| be.go(r.clone(), w, cx));
+    if be.e.phase == raftmates_core::engine::Phase::Ready { for i in crate::spaces::makers() { add(i, "space khong gian group nhom project moi rieng"); } }
     if be.can() { add(icon_item(Icon::PENCIL_SIMPLE, t("New issue", "Tạo issue"), |be, w, cx| crate::create::open(be, json!({}), w, cx)).key("C"), "create them viec new"); }
     add(go(Icon::HOUSE, t("My work", "Việc của mình"), Route::Home).key("G M"), "home");
     add(go(Icon::TRAY, t("Inbox", "Hộp thư"), Route::Inbox).key("G I"), "inbox thong bao");

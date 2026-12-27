@@ -55,6 +55,19 @@ Mở app, địa chỉ `http://localhost:8787`, tên đăng nhập `dang`, mật
 
 Cả hai tải được từ trang của nhóm sau khi deploy. Trên máy bạn chúng nằm trong `server/site/download`, ngoài git: file cập nhật mang chúng theo và `up.sh` đặt vào đó.
 
+## Không gian riêng
+
+Bấm vào tên nhóm ở góc trên bên trái, chọn **Tạo không gian mới**, đặt tên là xong. Không cần deploy thêm gì.
+
+- Mỗi không gian là một nhóm tách hẳn: issue, project, tài liệu, canvas, chat, cuộc gọi, file, nhãn, thành viên, link mời, khóa AI agent và bản sao lưu đều riêng. Lúc mới tạo chỉ có mình bạn. Người ở nhóm khác không thấy nó, kể cả tên.
+- Mời người: đang ở trong không gian đó thì vào **Cài đặt > Mọi người > Mời bạn bè** rồi gửi link. Ai đã có tài khoản ở nhóm đầu chỉ cần mở link và bấm **Vào**. Ai chưa có thì tạo tài khoản như thường, và chỉ thấy đúng không gian đó.
+- Chuyển qua lại: menu ở tên nhóm, hoặc `Alt 1`, `Alt 2`… Tin mới ở không gian khác vẫn báo, kèm tên không gian. Đang gọi mà chuyển đi thì cuộc gọi vẫn giữ.
+- Đăng nhập ở máy khác thì các không gian của bạn tự hiện ra. Mật khẩu là một, đổi ở nhóm đầu.
+- Rời: menu ở tên nhóm, **Rời không gian này**. Xóa hẳn, chỉ chủ làm được: **Cài đặt > Nhóm và cycle > Xóa không gian này**, gõ lại tên để xác nhận. Xóa rồi không lấy lại được.
+- Các không gian dùng chung mức miễn phí của Cloudflare: chung dung lượng file và chung lượt gọi mỗi ngày. Mỗi người tạo được tối đa 15 không gian, cả máy chủ 60.
+
+Ai muốn vào một không gian thì app phải từ bản 1.8.0. App cũ hơn vẫn dùng nhóm đầu bình thường.
+
 ## Giao diện
 
 Trong app vào **Cài đặt > App trên máy này**: năm giao diện (Hoàng hôn, Cực quang, Bình minh, Nhiệt đới, Thủy mặc), mỗi cái có bản sáng và tối. Cảnh biển đi theo giao diện, theo giờ trong ngày, hoặc luôn là cảnh bạn chọn. Gõ `Ctrl K` rồi "giao diện" cũng đổi được.

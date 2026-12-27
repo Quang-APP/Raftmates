@@ -109,17 +109,22 @@ pub fn set_english(be: &mut Be, on: bool, w: &mut Window, cx: &mut Context<Be>) 
     cx.refresh_windows();
 }
 pub fn sign_out(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
-    let n = be.e.unsent();
+    let mut n = be.e.unsent();
+    crate::spaces::each_other(be, cx, |o, _| n += o.e.unsent());
     let words = if n > 0 { t(format!("{} not sent yet and will be lost. Everything the group has stays.", plural(n, "change is", "changes are", "")), format!("Còn {n} thay đổi chưa gửi và sẽ mất. Dữ liệu của nhóm vẫn còn nguyên.")) } else { t("What the group has stays on the server. It leaves this computer.", "Dữ liệu của nhóm vẫn ở trên máy chủ, chỉ xóa khỏi máy này.").into() };
     confirm(be, t("Sign out?", "Đăng xuất?"), words, t("Sign out", "Đăng xuất"), w, cx, |be, w, cx| {
-        let was = be.e.phase;
-        be.e.sign_out();
-        crate::media::forget();
-        (be.prefs.lists, be.prefs.recent, be.prefs.draft, be.prefs.texts, be.prefs.shut) = Default::default();
-        be.save_prefs();
-        be.settle(was, w, cx);
-        cx.notify();
+        if be.home { out(be, w, cx); } else { w.defer(cx, crate::spaces::sign_out); }
     });
+}
+pub fn out(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
+    let was = be.e.phase;
+    be.e.sign_out();
+    crate::media::forget();
+    (be.prefs.lists, be.prefs.recent, be.prefs.draft, be.prefs.texts, be.prefs.shut) = Default::default();
+    be.save_prefs();
+    be.settle(was, w, cx);
+    w.defer(cx, crate::spaces::clear);
+    cx.notify();
 }
 
 /// A part of a page: title, a line about it, what stands at the right, and the rest.
@@ -162,6 +167,8 @@ impl Be {
         let me = part(t("How others see you", "Mọi người thấy bạn thế nào"), "", None).child(row().items_start().gap(px(18.)).child(avatar(Some(&u), 76.)).child(col().flex_1().gap(px(12.)).children(self.labelled("name", t("Name", "Tên"), format!("@{} · {}", u.handle, role_name(u.role)), window, cx))
             .child(row().gap(px(8.)).child(btn("face", Look::Plain).child(ic(Icon::IMAGE, 14.)).child(if busy == Some("face") { t("Sending…", "Đang gửi…") } else { t("Choose a picture", "Chọn ảnh") }).on_click(cx.listener(|be, _, w, cx| if be.settings.busy.is_none() { face(be, w, cx) }))).when(u.avatar_id.is_some(), |d| d.child(btn("no-face", Look::Quiet).child(t("Remove", "Bỏ ảnh")).on_click(cx.listener(|be, _, w, cx| me_set(be, json!({"avatarId": null}), w, cx))))))
             .child(colors)));
+        // The account is at home; here is only how the people of this space see me.
+        if !self.home { return div().child(me).child(part(t("Your account", "Tài khoản"), t("One password opens all your spaces. It is kept in the first one, together with the list of your computers.", "Một mật khẩu dùng chung cho mọi không gian. Mật khẩu và danh sách máy đang đăng nhập nằm ở không gian đầu tiên."), Some(btn("home-me", Look::Plain).child(t("Open it there", "Mở ở đó")).on_click(cx.listener(|_, _, w, cx| crate::spaces::home_me(w, cx))).into_any_element()))); }
         let pw = part(t("Password", "Mật khẩu"), t("Changing it signs out your other computers.", "Đổi mật khẩu sẽ đăng xuất các máy khác của bạn."), None).child(row().items_start().gap(px(12.)).children(self.labelled("now", t("Current password", "Mật khẩu hiện tại"), String::new(), window, cx)).children(self.labelled("next", t("New password", "Mật khẩu mới"), t(format!("At least {MIN_PASSWORD} characters. Four random words work well."), format!("Ít nhất {MIN_PASSWORD} ký tự. Ghép bốn từ bất kỳ là vừa dễ nhớ vừa chắc.")), window, cx)))
             .children(self.oops()).child(row().child(btn("pw", Look::Plain).when(busy == Some("password"), |d| d.opacity(0.5)).child(t("Change the password", "Đổi mật khẩu")).on_click(cx.listener(|be, _, w, cx| password(be, w, cx)))));
         let now = date::now();
@@ -312,8 +319,9 @@ impl Be {
         let auto = ws.cycle_auto;
         let key = self.settings.fields.get("key").map_or(String::new(), |f| f.read(cx).text().to_uppercase());
         let weeks = segment("weeks").children([1i64, 2, 3, 4, 6].map(|n| segment_item(("wk", n as usize), ws.cycle_weeks == n).child(plural(n as usize, "week", "weeks", "tuần")).on_click(cx.listener(move |be, _, w, cx| ws_set(be, json!({"cycleWeeks": n}), w, cx)))));
-        div().child(part(t("The group", "Nhóm"), "", None).child(row().items_start().gap(px(12.)).children(self.labelled("ws", t("Name", "Tên"), String::new(), window, cx)).children(self.labelled("key", t("Issue code", "Mã issue"), t(format!("Issues are called {key}-12"), format!("Issue sẽ có dạng {key}-12")), window, cx))).children(self.oops()))
+        div().child(part(if self.sid() == io::MAIN { t("The group", "Nhóm") } else { t("This space", "Không gian này") }, "", None).child(row().items_start().gap(px(12.)).children(self.labelled("ws", t("Name", "Tên"), String::new(), window, cx)).children(self.labelled("key", t("Issue code", "Mã issue"), t(format!("Issues are called {key}-12"), format!("Issue sẽ có dạng {key}-12")), window, cx))).children(self.oops()))
             .child(part("Cycle", "", None).child(sheet_of().child(cut(0).child(pair(t("Usual length", "Độ dài thường dùng"), "")).child(weeks)).child(cut(1).child(pair(t("Run by itself", "Tự chạy"), t("When a cycle ends, unfinished issues move to the next one, and there is always one ahead", "Hết cycle, việc chưa xong tự chuyển sang cycle sau, và luôn có sẵn một cycle kế tiếp"))).child(toggle("auto", auto).on_click(cx.listener(move |be, _, w, cx| ws_set(be, json!({"cycleAuto": !auto}), w, cx)))))))
+            .when(self.s().role() == Role::Owner && self.sid() != io::MAIN && !self.e.url().is_empty(), |d| d.child(part(t("Delete this space", "Xóa không gian này"), t("Everything in it goes for everybody. Your other groups are not touched.", "Mọi thứ trong đó mất với tất cả mọi người. Các nhóm khác của bạn không bị ảnh hưởng."), Some(btn("close", Look::Bad).child(t("Delete it…", "Xóa…")).on_click(cx.listener(|be, _, w, cx| crate::spaces::delete(be, w, cx))).into_any_element()))))
     }
     fn set_tools(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = th();
@@ -327,7 +335,7 @@ impl Be {
         let off = put(json!({"discord": null}));
         let field = self.settings.fields.get("discord").cloned();
         let copy_row = |k: &'static str, l: &'static str, v: String, cx: &mut Context<Self>| { let v2 = v.clone(); row().gap(px(10.)).child(div().flex_none().w(px(96.)).text_color(c.ink2).child(l)).child(line(v).flex_1().px(px(10.)).py(px(5.)).rounded(px(7.)).bg(c.bg2).font_family(MONO).text_size(px(12.))).child(icon_btn(k, Icon::COPY, t("Copy", "Chép"), "").on_click(cx.listener(move |be, _, _, cx| be.copy(v2.clone(), t("Copied", "Đã chép"), cx)))) };
-        let hook = format!("{}/api/hooks/github", self.e.url());
+        let hook = format!("{}/hooks/github", io::api(self.e.url()));
         let mut g = part("GitHub", t(format!("A pull request that names an issue, such as {key}-12 in its title or branch, moves that issue to “In progress”, and to “Done” when it is merged."), format!("Pull request có nhắc tới issue, ví dụ {key}-12 trong tiêu đề hoặc tên nhánh, sẽ tự chuyển issue sang “Đang làm”, và sang “Xong” khi được merge.")), Some(toggle("github", on).on_click(cx.listener(move |be, _, w, cx| flip(be, w, cx))).into_any_element()));
         if let Some(s) = github {
             g = g.child(steps(vec![t("On GitHub, open the repository: Settings, Webhooks, Add webhook.", "Trên GitHub, mở repository: Settings, Webhooks, Add webhook.").into(), t("Paste these two. Set the content type to application/json.", "Dán hai dòng này vào. Content type chọn application/json.").into(), t("Choose “Let me select individual events”, tick Pull requests, and save.", "Chọn “Let me select individual events”, tích Pull requests, rồi lưu.").into()])).child(copy_row("c-url", "Payload URL", hook, cx)).child(copy_row("c-sec", "Secret", s, cx));
@@ -340,7 +348,7 @@ impl Be {
     }
     fn set_agents(&self, cx: &mut Context<Self>) -> Div {
         let c = th();
-        let url = format!("{}/mcp", self.e.url());
+        let url = format!("{}/mcp", io::split(self.e.url()).0);
         let make = btn("ag-new", Look::Main).child(ic(Icon::PLUS_BOLD, 12.)).child(t("New key", "Tạo khóa")).on_click(cx.listener(|be, _, w, cx| new_agent(be, w, cx)));
         let mut d = div().child(part("AI agent", t("Claude Code, Codex, Cursor and others can read, create and change issues, labels, projects and cycles for you. They connect over MCP with a key you make here.", "Claude Code, Codex, Cursor… có thể đọc, tạo, sửa issue, nhãn, project và cycle thay bạn. Chúng kết nối qua MCP bằng khóa bạn tạo ở đây."), Some(make.into_any_element())).children(self.settings.fresh.as_ref().map(|(name, key)| {
             let cmd = claude_code(&url, key);
@@ -458,7 +466,7 @@ fn new_agent(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
 fn invite(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
     let mut roles = vec![("member".to_string(), role_name(Role::Member).to_string()), ("viewer".into(), role_name(Role::Viewer).into())];
     if be.s().role() == Role::Owner { roles.push(("admin".into(), role_name(Role::Admin).into())); }
-    Form::new(t("Invite to the group", "Mời vào nhóm"), t("Make the link", "Tạo link"), |be, m, w, cx| {
+    Form::new(t(format!("Invite to {}", be.title()), format!("Mời vào {}", be.title())), t("Make the link", "Tạo link"), |be, m, w, cx| {
         let uses = m["uses"].as_str().and_then(|x| x.parse::<u32>().ok()).unwrap_or(1);
         let body = json!({"role": m["role"], "uses": uses});
         be.ask(w, cx, move |h| h.post("invites", &body), move |be, r, w, cx| match r {

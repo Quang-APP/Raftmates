@@ -62,14 +62,33 @@ pub struct Prefs {
     /// How the next things on a canvas will look.
     pub draw: crate::board::Style,
     pub voice: crate::calls::Voice,
+    /// The space in front last time. Nothing: the first one.
+    pub space: String,
 }
+impl Prefs {
+    /// Takes over what is the same in every space. What belongs to one stays.
+    pub fn share(&mut self, from: &Prefs) {
+        let mut n = from.clone();
+        macro_rules! own { ($($f:ident),+) => { $(n.$f = std::mem::take(&mut self.$f);)+ } }
+        own!(lists, shut, tabs, talks, visits, recent, draft, texts, emoji);
+        *self = n;
+    }
+}
+/// Which space a `Be` stands for, and whether it is the one in the window.
+pub struct Mooring { pub space: String, pub home: bool, pub front: bool }
 /// A place I was at, as I left it: the tab, how far I had scrolled, what was selected.
 struct Stop { route: Route, tab: crate::projects::Tab, scroll: ScrollHandle, list: ListState }
 pub struct Toast { pub id: u64, pub text: String, pub bad: bool, pub undo: bool, pub born: Instant, pub open: Option<Id>, /// The comment it is about.
-    pub at: Option<Id> }
+    pub at: Option<Id>, /// The space it comes from, when that is not this one.
+    pub space: Option<String> }
 
 pub struct Be {
     pub e: Engine,
+    /// Which space this is: its id, whether my account is there, and whether it is the one in the window.
+    pub space: String,
+    pub home: bool,
+    pub front: bool,
+    pub own: Option<EntityId>,
     pub prefs: Prefs,
     pub focus: FocusHandle,
     pub route: Route,
@@ -116,43 +135,89 @@ pub struct Be {
     pub ghost: Option<crate::issues::Drop>,
     pub tab: crate::projects::Tab,
     pub notes_new: HashSet<Id>,
-    named: usize,
 }
 
 impl Be {
-    pub fn new(e: Engine, rx: async_channel::Receiver<Event>, prefs: Prefs, window: &mut Window, cx: &mut Context<Be>) -> Be {
+    pub fn new(e: Engine, rx: async_channel::Receiver<Event>, prefs: Prefs, seat: Mooring, window: &mut Window, cx: &mut Context<Be>) -> Be {
         let (raft, fx) = (cx.new(|_| Raft::default()), cx.new(|_| Fx::default()));
         cx.spawn_in(window, async move |be, cx| while let Ok(ev) = rx.recv().await {
             // Everything that is already there in one go, so a busy moment is drawn once.
             let mut evs = vec![ev];
             while let Ok(e) = rx.try_recv() { evs.push(e); }
-            if be.update_in(cx, |be, w, cx| { for e in evs { be.event(e, w, cx); } }).is_err() { break; }
+            if be.update_in(cx, |be, w, cx| { if !be.front { crate::spaces::catch_up(be); } be.behind(w, cx, |be, w, cx| for e in evs { be.event(e, w, cx); }) }).is_err() { break; }
         }).detach();
         let cards = link::Cards::load(e.dir());
         let mut be = Be {
-            e, prefs, focus: cx.focus_handle(), route: Route::Home, back: vec![], ahead: vec![], menus: vec![], picker: None, cards, dialog: None, draft: None, toasts: vec![], list: ListState::default(), page: None, paper: None, talk: None, door: None, settings: Settings::default(), media: Media::default(), inbox_all: false,
-            kept: HashSet::new(), scroll: ScrollHandle::new(), side_scroll: ScrollHandle::new(), raft, fx, calls: crate::calls::Calls::new(cx), pull: None, lead: None, down_since: None, newer: None, got: None, wait: None, text_cursor: None, toast_n: 0, drop_over: false, closing: false, landed: true, replay: false, ghost: None, tab: crate::projects::Tab::Overview, notes_new: HashSet::new(), named: 0,
+            e, space: seat.space, home: seat.home, front: seat.front, own: Some(cx.entity_id()), prefs, focus: cx.focus_handle(), route: Route::Home, back: vec![], ahead: vec![], menus: vec![], picker: None, cards, dialog: None, draft: None, toasts: vec![], list: ListState::default(), page: None, paper: None, talk: None, door: None, settings: Settings::default(), media: Media::default(), inbox_all: false,
+            kept: HashSet::new(), scroll: ScrollHandle::new(), side_scroll: ScrollHandle::new(), raft, fx, calls: crate::calls::Calls::new(cx), pull: None, lead: None, down_since: None, newer: None, got: None, wait: None, text_cursor: None, toast_n: 0, drop_over: false, closing: false, landed: true, replay: false, ghost: None, tab: crate::projects::Tab::Overview, notes_new: HashSet::new(),
         };
         be.e.start();
-        window.focus(&be.focus, cx);
-        if be.e.phase == Phase::Out { let u = be.prefs.server.clone(); be.door = Some(Door::sign_in(&u, window, cx)); }
+        if be.front { window.focus(&be.focus, cx); }
+        if be.e.phase == Phase::Out { be.behind(window, cx, |be, w, cx| be.to_door(w, cx)); }
         be
     }
     pub fn s(&self) -> &raftmates_core::store::Store { &self.e.store }
     pub fn me(&self) -> Option<Id> { self.e.store.me }
     pub fn can(&self) -> bool { self.e.store.can_edit() }
     pub fn admin(&self) -> bool { self.e.store.is_admin() }
-    pub fn save_prefs(&self) { crate::system::save(&self.e.dir().join("prefs.json"), &self.prefs); }
+    pub fn save_prefs(&self) { crate::spaces::keep(self); }
+    /// The id of the group on its server.
+    pub fn sid(&self) -> &str { if self.home { io::split(self.e.url()).1 } else { &self.space } }
+    /// The name of the group.
+    pub fn title(&self) -> String { self.s().ws().map_or("Raftmates".into(), |w| w.name.to_string()) }
+    /// How many talks and notes wait for me.
+    pub fn unread(&self) -> usize { let me = self.me(); chat::waiting(self.s()) + self.s().notes.values().filter(|n| n.kind != NoteKind::Chat && n.read_at.is_none() && Some(n.user_id) == me).count() }
+
+    // ---- being one of several
+    /// Whether I am looking at this.
+    pub fn seen(&self, w: &Window) -> bool { self.front && w.is_window_active() }
+    /// Does something without taking the keys away from the space in front.
+    pub fn behind<R>(&mut self, w: &mut Window, cx: &mut Context<Self>, f: impl FnOnce(&mut Be, &mut Window, &mut Context<Be>) -> R) -> R {
+        if self.front { return f(self, w, cx); }
+        let was = w.focused(cx);
+        let r = f(self, w, cx);
+        if !self.front && w.focused(cx) != was { match was { Some(h) => w.focus(&h, cx), None => w.blur(cx) } }
+        r
+    }
+    fn to_door(&mut self, w: &mut Window, cx: &mut Context<Self>) { let u = self.prefs.server.clone(); self.door = Some(if self.home { Door::sign_in(&u, w, cx) } else { Door::away(self.title(), cx) }); }
+    /// The old password is wanted here.
+    pub fn bolt(&mut self, w: &mut Window, cx: &mut Context<Self>) { let n = self.title(); self.behind(w, cx, |be, w, cx| be.door = Some(Door::locked(n, w, cx))); }
+    /// Another space takes the window.
+    pub fn step_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        crate::calls::stop_trial(self);
+        crate::calls::shrink(self, w, cx);
+        self.menus.clear(); self.picker = None; self.pull = None; self.lead = None; self.drop_over = false;
+        crate::chat::front(self, false, w, cx);
+        self.e.at(None, false);
+        self.save_prefs();
+        self.front = false;
+        cx.notify();
+    }
+    pub fn step_up(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        crate::spaces::catch_up(self);
+        self.front = true;
+        self.prefs.space = if self.home { String::new() } else { self.space.clone() };
+        self.save_prefs();
+        if let Route::Issue(i) | Route::Page(i) | Route::Room(i) = self.route { self.e.at(Some(i), false); }
+        if self.e.net != Net::Online { self.e.wake(); }
+        if self.e.phase == Phase::Out {
+            if self.home { if self.door.is_none() { self.to_door(w, cx); } } else if crate::spaces::is_locked(self, cx) { self.bolt(w, cx); } else { self.to_door(w, cx); let id = self.space.clone(); w.defer(cx, move |w, cx| crate::spaces::reopen(&id, None, w, cx)); }
+        } else { let f = if self.dialog.is_some() || self.draft.is_some() { self.focus.clone() } else { self.rests(cx) }; w.focus(&f, cx); }
+        if w.is_window_active() { crate::chat::front(self, true, w, cx); }
+        self.tell_raft(cx);
+        stir(12);
+        cx.notify();
+    }
 
     // ---- news
     fn event(&mut self, ev: Event, window: &mut Window, cx: &mut Context<Self>) {
-        let was = (self.e.phase, self.e.people.clone());
+        let (was, net) = ((self.e.phase, self.e.people.clone()), self.e.net);
         for n in self.e.handle(ev) {
             match n {
                 Notice::Say { text, bad, undo } => self.toast(text, bad, undo, cx),
                 Notice::Remote(ch, actor) => self.remote(&ch, actor, window, cx),
                 Notice::Conflict(c) => crate::issue::conflict(self, c, window, cx),
-                Notice::SignedOut => { self.say(t("You have been signed out. Please sign in again.", "Bạn đã bị đăng xuất. Hãy đăng nhập lại."), cx); }
+                Notice::SignedOut => if self.home { self.say(t("You have been signed out. Please sign in again.", "Bạn đã bị đăng xuất. Hãy đăng nhập lại."), cx); }
                 Notice::Restored => { self.say(t("The group was put back to a backup.", "Nhóm vừa được khôi phục từ bản sao lưu."), cx); }
                 Notice::Text { .. } | Notice::Unwritten { .. } => crate::doc::hear(self, &n, cx),
                 Notice::Points { page, user, x, y } => crate::board::hear(self, page, user, x, y, cx),
@@ -163,20 +228,24 @@ impl Be {
                 Notice::Passed(d) => if let Some(n) = &self.calls.now { n.line.passed(d); },
                 Notice::Nay { room, user } => crate::calls::refused(self, room, user, cx),
                 Notice::Unseated { room, why } => crate::calls::unseated(self, room, &why, cx),
+                Notice::Spaces => if self.home { window.defer(cx, crate::spaces::refresh); },
                 Notice::NewBuild => self.look_for_newer(cx),
             }
         }
         self.settle(was.0, window, cx);
         if was.1 != self.e.people { self.tell_raft(cx); }
         crate::chat::stir(self, window, cx);
-        self.name_window(window);
+        if self.home && net != Net::Online && self.e.net == Net::Online { window.defer(cx, crate::spaces::refresh); }
         match self.e.net { Net::Online => self.down_since = None, _ if self.down_since.is_none() => { self.down_since = Some(Instant::now()); cx.spawn(async move |be, cx| { cx.background_executor().timer(Duration::from_millis(6100)).await; let _ = be.update(cx, |_, cx| cx.notify()); }).detach(); } _ => {} }
         cx.notify();
     }
+    /// A line of the live connection, as the server would send it.
+    #[cfg(test)]
+    pub fn hear_line(&mut self, s: String, w: &mut Window, cx: &mut Context<Self>) { let e = self.e.told(s); self.behind(w, cx, |be, w, cx| be.event(e, w, cx)); }
     /// After signing in or out.
     pub fn settle(&mut self, was: Phase, window: &mut Window, cx: &mut Context<Self>) {
         match (was, self.e.phase) {
-            (a, Phase::Out) if a != Phase::Out => { crate::calls::leave(self, true, cx); crate::calls::quiet_ring(self); self.cards.clear(); self.close_all(window, cx); (self.route, self.page, self.paper, self.talk) = (Route::Home, None, None, None); self.back.clear(); self.ahead.clear(); let u = self.prefs.server.clone(); self.door = Some(Door::sign_in(&u, window, cx)); self.tell_raft(cx); }
+            (a, Phase::Out) if a != Phase::Out => { crate::calls::leave(self, true, cx); crate::calls::quiet_ring(self); self.cards.clear(); self.close_all(window, cx); (self.route, self.page, self.paper, self.talk) = (Route::Home, None, None, None); self.back.clear(); self.ahead.clear(); self.to_door(window, cx); self.tell_raft(cx); if !self.home { let id = self.space.clone(); window.defer(cx, move |w, cx| crate::spaces::reopen(&id, None, w, cx)); } }
             (a, Phase::Ready) if a != Phase::Ready => { self.door = None; self.tell_raft(cx); }
             _ => {}
         }
@@ -195,26 +264,20 @@ impl Be {
             if c.m == "notification" && v["userId"].as_str().and_then(Id::parse) == me && v["readAt"].is_null() && self.notes_new.insert(c.id) && let Some(n) = self.s().notes.get(&c.id).cloned() {
                 // The message itself was heard already.
                 if n.kind == NoteKind::Chat { continue; }
-                let here = window.is_window_active();
+                let here = self.seen(window);
                 if here && [Route::Issue(n.issue_id), Route::Page(n.issue_id)].contains(&self.route) { let s = act::read_notes(&[n.id], true); self.e.step(s); continue; }
                 let who = n.actor_id.and_then(|u| self.s().users.get(&u)).map(|u| u.name.to_string());
                 let text = crate::home::note_text(&n);
                 let title = self.s().issues.get(&n.issue_id).map(|i| i.title.to_string()).or_else(|| self.s().pages.get(&n.issue_id).map(|p| act::page_name(&p.title))).unwrap_or_default();
                 let head = who.map_or(text.clone(), |w| format!("{w} {text}"));
                 self.sound(if matches!(n.kind, NoteKind::Assigned | NoteKind::Mention | NoteKind::Due) { When::Mine } else { When::News });
-                if here { self.toast_open(format!("{head}: {}", text::truncate(&title, 60)), n.issue_id, cx); let at = crate::home::note_at(&n); if let Some(x) = self.toasts.last_mut() { x.at = at; } }
+                if here || window.is_window_active() { self.toast_open(format!("{head}: {}", text::truncate(&title, 60)), n.issue_id, cx); let at = crate::home::note_at(&n); if let Some(x) = self.toasts.last_mut() { x.at = at; } }
                 else if !self.prefs.quiet { self.tell_system(n.issue_id, head, title, window, cx); }
             }
         }
     }
     /// A word of the system, for when this window is not in front.
-    pub fn tell_system(&self, about: Id, title: String, body: String, window: &mut Window, cx: &mut Context<Self>) { cx.show_system_notification(SystemNotification { tag: about.to_string().into(), title: title.into(), body: body.into(), actions: vec![] }); window.request_attention(); }
-    /// How many wait for me stands in the name of the window, so it can be seen in the taskbar.
-    fn name_window(&mut self, window: &mut Window) {
-        let me = self.me();
-        let n = raftmates_core::chat::waiting(self.s()) + self.s().notes.values().filter(|n| n.kind != NoteKind::Chat && n.read_at.is_none() && Some(n.user_id) == me).count();
-        if self.named != n { self.named = n; window.set_window_title(&if n > 0 { format!("({n}) Raftmates") } else { "Raftmates".into() }); }
-    }
+    pub fn tell_system(&self, about: Id, title: String, body: String, window: &mut Window, cx: &mut Context<Self>) { cx.show_system_notification(SystemNotification { tag: about.to_string().into(), title: if crate::spaces::many(cx) { format!("{} · {title}", self.title()) } else { title }.into(), body: body.into(), actions: vec![] }); window.request_attention(); }
     pub fn tell_raft(&mut self, cx: &mut Context<Self>) {
         let me = self.me();
         let on: Vec<_> = self.e.people.iter().filter_map(|p| { let u = self.s().users.get(&p.u)?.clone(); let at = p.issues.first(); let i = at.and_then(|a| self.s().issues.get(&a.id)); let key = i.map(|i| self.e.store.issue_key(i)).or_else(|| at.and_then(|a| self.s().pages.get(&a.id)).map(|p| text::truncate(&act::page_name(&p.title), 40))).or_else(|| at.and_then(|a| self.s().rooms.get(&a.id)).filter(|r| r.kind == RoomKind::Room).map(|r| text::truncate(&r.name, 40))); let edit = at.is_some_and(|a| a.edit);
@@ -227,9 +290,10 @@ impl Be {
     // ---- saying things
     pub fn say(&mut self, s: impl Into<String>, cx: &mut Context<Self>) { self.toast(s.into(), false, false, cx); }
     pub fn bad(&mut self, s: impl Into<String>, cx: &mut Context<Self>) { self.toast(s.into(), true, false, cx); }
-    pub fn toast(&mut self, text: String, bad: bool, undo: bool, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad, undo, born: Instant::now(), open: None, at: None }, cx); }
-    pub fn toast_open(&mut self, text: String, open: Id, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad: false, undo: false, born: Instant::now(), open: Some(open), at: None }, cx); }
-    fn push_toast(&mut self, mut x: Toast, cx: &mut Context<Self>) {
+    pub fn toast(&mut self, text: String, bad: bool, undo: bool, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad, undo, born: Instant::now(), open: None, at: None, space: None }, cx); }
+    pub fn toast_open(&mut self, text: String, open: Id, cx: &mut Context<Self>) { self.push_toast(Toast { id: 0, text, bad: false, undo: false, born: Instant::now(), open: Some(open), at: None, space: None }, cx); }
+    pub fn push_toast(&mut self, mut x: Toast, cx: &mut Context<Self>) {
+        if !self.front { return crate::spaces::pass_on(self, x, cx); }
         self.toasts.retain(|y| y.text != x.text && !(x.undo && y.undo) && !(x.open.is_some() && y.open == x.open));
         self.toast_n += 1;
         x.id = self.toast_n;
@@ -262,12 +326,12 @@ impl Be {
     /// For forms: tells whether it worked, and what to do then.
     pub fn send(&mut self, s: Step, window: &mut Window, cx: &mut Context<Self>, then: impl FnOnce(&mut Be, Result<(), io::ApiError>, &mut Window, &mut Context<Be>) + 'static) {
         let rx = self.e.step_now(s);
-        cx.spawn_in(window, async move |be, cx| { let r = rx.recv().await.unwrap_or(Err(io::ApiError::new(0, "network"))); let _ = be.update_in(cx, |be, w, cx| { then(be, r, w, cx); cx.notify(); }); }).detach();
+        cx.spawn_in(window, async move |be, cx| { let r = rx.recv().await.unwrap_or(Err(io::ApiError::new(0, "network"))); let _ = be.update_in(cx, |be, w, cx| { be.behind(w, cx, |be, w, cx| then(be, r, w, cx)); cx.notify(); }); }).detach();
         cx.notify();
     }
     pub fn ask(&mut self, window: &mut Window, cx: &mut Context<Self>, call: impl FnOnce(&io::Http) -> io::Answer + Send + 'static, then: impl FnOnce(&mut Be, io::Answer, &mut Window, &mut Context<Be>) + 'static) {
         let rx = self.e.call(call);
-        cx.spawn_in(window, async move |be, cx| { let r = rx.recv().await.unwrap_or(Err(io::ApiError::new(0, "network"))); let _ = be.update_in(cx, |be, w, cx| { then(be, r, w, cx); cx.notify(); }); }).detach();
+        cx.spawn_in(window, async move |be, cx| { let r = rx.recv().await.unwrap_or(Err(io::ApiError::new(0, "network"))); let _ = be.update_in(cx, |be, w, cx| { be.behind(w, cx, |be, w, cx| then(be, r, w, cx)); cx.notify(); }); }).detach();
     }
     /// On a canvas, what is undone can be seen, so nothing is said.
     fn drawing(&self) -> bool { self.paper.as_ref().is_some_and(|p| p.easel.is_some()) }
@@ -369,8 +433,12 @@ impl Be {
     pub fn outside(&mut self, link: &str, window: &mut Window, cx: &mut Context<Self>) {
         window.activate_window();
         let Some((url, way)) = io::read_link(link) else { return };
+        // Accounts are a matter of home.
+        if !self.home && self.e.phase == Phase::Out { let l = link.to_string(); return window.defer(cx, move |w, cx| crate::spaces::at_home(w, cx, |b, w, cx| b.outside(&l, w, cx))); }
         match way {
             io::Way::Issue(_) | io::Way::Page(_) | io::Way::Room(..) | io::Way::Home if self.e.phase == Phase::Ready && self.e.url() == url => if self.e.net != Net::Connecting || self.has(&way) { self.follow(way, window, cx) } else { self.wait = Some(way) },
+            io::Way::Issue(_) | io::Way::Page(_) | io::Way::Room(..) | io::Way::Home if crate::spaces::follow(&url, way.clone(), window, cx) => {}
+            io::Way::Join(k) if self.e.phase != Phase::Out && crate::spaces::ours(&url, cx) => crate::spaces::invited(url, k, window, cx),
             io::Way::Issue(_) | io::Way::Page(_) | io::Way::Room(..) | io::Way::Home => { if self.e.phase == Phase::Out { self.wait = Some(way); self.door = Some(Door::sign_in(&url, window, cx)); } else if self.e.phase == Phase::Loading { self.wait = Some(way); } else { self.bad(t("That link belongs to another group.", "Link đó của một nhóm khác."), cx); } }
             _ if self.e.phase == Phase::Out => { self.door = Some(Door::from_link(url, way, window, cx)); }
             _ => self.bad(t("Sign out first to use this link.", "Hãy đăng xuất trước khi dùng link này."), cx),
@@ -433,13 +501,15 @@ impl Be {
         if !self.menus.is_empty() { if crate::menu::key(self, &name, window, cx) { cx.stop_propagation(); } return; }
         if self.dialog.is_some() { if crate::dialogs::key(self, &name, window, cx) { cx.stop_propagation(); } return; }
         crate::calls::spoken_key(self, &name, true);
-        if crate::calls::key(self, &name, window, cx) { return cx.stop_propagation(); }
+        crate::spaces::each_other(self, cx, |o, _| crate::calls::spoken_key(o, &name, true));
+        if crate::calls::key(self, &name, window, cx) || crate::spaces::key(self, &name, window, cx) { return cx.stop_propagation(); }
         // These work everywhere, also while typing.
         let done = match name.as_str() {
             "ctrl-k" => { crate::menu::palette(self, window, cx); true }
             "alt-left" => { self.go_back(window, cx); true }
             "alt-right" => { self.go_ahead(window, cx); true }
             "ctrl-," => { self.go(Route::Settings(Tab::Me), window, cx); true }
+            n if n.len() == 5 && n.starts_with("alt-") && (b'1'..=b'9').contains(&n.as_bytes()[4]) => crate::spaces::nth(usize::from(n.as_bytes()[4] - b'1'), window, cx),
             "ctrl-q" => { self.quit(window, cx); true }
             _ => false,
         };
@@ -474,11 +544,14 @@ impl Be {
 
     // ---- leaving
     pub fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.media.busy() && !self.closing { return crate::dialogs::confirm(self, t("Files are still being sent", "File vẫn đang được gửi"), t("If you close now, the files that are not finished are lost.", "Nếu đóng bây giờ, các file chưa gửi xong sẽ mất."), t("Close anyway", "Vẫn đóng"), window, cx, |be, w, cx| { be.closing = true; be.quit(w, cx); }); }
+        let mut busy = self.media.busy();
+        crate::spaces::each_other(self, cx, |o, _| busy |= o.media.busy());
+        if busy && !self.closing { return crate::dialogs::confirm(self, t("Files are still being sent", "File vẫn đang được gửi"), t("If you close now, the files that are not finished are lost.", "Nếu đóng bây giờ, các file chưa gửi xong sẽ mất."), t("Close anyway", "Vẫn đóng"), window, cx, |be, w, cx| { be.closing = true; be.quit(w, cx); }); }
         self.put_away(window, cx);
         cx.quit();
     }
     pub fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.front { crate::spaces::each_other(self, cx, |o, cx| o.put_away(window, cx)); }
         if let Some(p) = self.page.take() { p.leave(self, window, cx); }
         if let Some(p) = self.paper.take() { p.leave(self, window, cx); }
         if let Some(p) = self.talk.take() { p.leave(self, window, cx); }
@@ -515,7 +588,7 @@ impl Render for Be {
         crate::links::pump(self, cx);
         div().id("be").key_context("Be").track_focus(&self.focus).size_full().relative().flex().bg(c.bg).text_color(c.ink).font_family(SANS).text_size(px(13.5)).line_height(px(20.))
             .capture_key_down(|_, _, _| { typing(); })
-            .on_key_down(cx.listener(Self::key)).on_key_up(cx.listener(|be, e: &KeyUpEvent, _, cx| { crate::calls::spoken_key(be, &e.keystroke.key, false); crate::board::lifted(be, e, cx) }))
+            .on_key_down(cx.listener(Self::key)).on_key_up(cx.listener(|be, e: &KeyUpEvent, _, cx| { crate::calls::spoken_key(be, &e.keystroke.key, false); crate::spaces::each_other(be, cx, |o, _| crate::calls::spoken_key(o, &e.keystroke.key, false)); crate::board::lifted(be, e, cx) }))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|be, _, w, cx| be.go_back(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|be, _, w, cx| be.go_ahead(w, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|be, _, w, cx| { let f = be.rests(cx); if be.menus.is_empty() && be.dialog.is_none() && be.draft.is_none() { w.focus(&f, cx); } }))
@@ -528,13 +601,14 @@ impl Render for Be {
 /// Water, faces and signs move while the app is in use.
 fn awake(w: &Window) { if w.is_window_active() && !calm() { stir(12); w.wake_art(); } }
 /// The window itself: the app, the raft at the foot of the sidebar, and splashes over everything.
-pub struct Shell { pub be: Entity<Be>, pub splash: Option<crate::splash::Splash> }
+pub struct Shell { pub be: Entity<Be>, pub splash: Option<crate::splash::Splash>, pub fleet: crate::spaces::Fleet }
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (ready, slim, raft, fx, rain) = { let b = self.be.read(cx); (b.e.phase == Phase::Ready, b.prefs.slim || b.filled(), b.raft.clone(), b.fx.clone(), b.calls.rain.clone()) };
         let full = || { let mut s = StyleRefinement::default(); s.size.width = Some(relative(1.).into()); s.size.height = Some(relative(1.).into()); s };
         let frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let splash = crate::splash::step(self, window, cx);
+        self.name(window);
         div().size_full().relative().bg(th().bg).on_mouse_move(|_, w, _| awake(w))
             .capture_key_down(cx.listener(|s, _, w, cx| { awake(w); if let Some(x) = &mut s.splash { x.skip(); cx.stop_propagation(); cx.notify(); } }))
             .child(AnyView::from(self.be.clone()).cached(full()))

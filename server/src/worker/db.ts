@@ -107,6 +107,12 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
   },
   // 1.7.0: a call leaves a line in its room.
   (sql) => { if (!sql.exec(`SELECT name FROM pragma_table_info('message') WHERE name='call'`).toArray().length) sql.exec(`ALTER TABLE message ADD COLUMN "call" TEXT`); },
+  // 1.8.0: spaces. tie: where else a person of this group is, and as whom. visit: which sessions here were opened from another home. space: only the first group fills it.
+  (sql) => {
+    sql.exec(`CREATE TABLE IF NOT EXISTS tie (userId TEXT NOT NULL, space TEXT NOT NULL, uid TEXT NOT NULL, at INTEGER NOT NULL, locked INTEGER NOT NULL, PRIMARY KEY(userId, space)) WITHOUT ROWID`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS visit (sid TEXT PRIMARY KEY, home TEXT NOT NULL, uid TEXT NOT NULL, from_ TEXT NOT NULL) WITHOUT ROWID`);
+    sql.exec(`CREATE TABLE IF NOT EXISTS space (id TEXT PRIMARY KEY, by_ TEXT NOT NULL, at INTEGER NOT NULL, used INTEGER NOT NULL, day TEXT NOT NULL, passed INTEGER NOT NULL) WITHOUT ROWID`);
+  },
 ];
 
 /** Takes out what others keep to themselves: who chose what where nobody should know, and how loud somebody wants a room. */
@@ -132,6 +138,8 @@ export class Db {
   constructor(private storage: DurableObjectStorage) {
     this.sql = storage.sql;
   }
+  /** False for an object that nobody has made a group of yet. Asking leaves no trace in it. */
+  exists(): boolean { return this.sql.exec(`SELECT 1 FROM sqlite_master WHERE name='schema'`).toArray().length > 0; }
   migrate() {
     this.sql.exec(`CREATE TABLE IF NOT EXISTS schema (version INTEGER NOT NULL)`);
     const v = (this.sql.exec(`SELECT version FROM schema`).toArray()[0]?.version as number) ?? 0;

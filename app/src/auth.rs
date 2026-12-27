@@ -10,7 +10,7 @@ use crate::{app::*, field::*, icons::Icon, sea::{self, View}, theme::*, ui::*};
 
 #[derive(Clone, Copy, PartialEq)]
 #[cfg_attr(test, derive(Debug))]
-pub enum Step { SignIn, Setup, Join, Reset, Recover, /** Asking the server about a link. */ Asking, Dead }
+pub enum Step { SignIn, Setup, Join, Reset, Recover, /** Asking the server about a link. */ Asking, Dead, /** A space that home opens in a moment, and one that wants the old password first. */ Away, Locked }
 pub struct Door { pub step: Step, url: String, token: String, fields: Vec<(&'static str, Entity<Field>)>, title: String, words: String, who: String, pub error: Option<String>, pub busy: bool, born: Instant, _subs: Vec<Subscription> }
 
 /// A username from a name: "Nguyễn Thị Linh" becomes "linh".
@@ -67,6 +67,13 @@ impl Door {
         }).detach();
         d
     }
+    /// Nothing to type: home asks for a new session by itself.
+    pub fn away(name: String, _: &mut Context<Be>) -> Door { Door { step: Step::Away, url: String::new(), token: String::new(), fields: vec![], title: name, words: t("Opening this space…", "Đang mở không gian này…").into(), who: String::new(), error: None, busy: true, born: Instant::now(), _subs: vec![] } }
+    pub fn locked(name: String, w: &mut Window, cx: &mut Context<Be>) -> Door {
+        let d = Door::new(Step::Locked, "", String::new(), &["password"], w, cx);
+        let f = d.fields[0].1.read(cx).focus.clone(); w.focus(&f, cx);
+        Door { title: name, words: t("Your password was reset by somebody else, so this space stays shut. Type the password you had before, or ask for a new invite link.", "Mật khẩu của bạn do người khác đặt lại, nên không gian này đang khóa. Hãy nhập mật khẩu cũ của bạn, hoặc xin link mời mới.").into(), ..d }
+    }
     fn get(&self, n: &str, cx: &App) -> String { self.fields.iter().find(|f| f.0 == n).map_or(String::new(), |f| { let f = f.1.read(cx); if n == "password" { f.text().into() } else { f.trimmed().into() } }) }
 }
 impl Be {
@@ -74,6 +81,14 @@ impl Be {
     pub fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(d) = &mut self.door else { return };
         if d.busy { return; }
+        if matches!(d.step, Step::Away | Step::Locked) {
+            let p = Some(d.get("password", cx)).filter(|p| !p.is_empty());
+            if d.step == Step::Locked && p.is_none() { return; }
+            (d.busy, d.error) = (true, None);
+            let id = self.space.clone();
+            window.defer(cx, move |w, cx| crate::spaces::reopen(&id, p, w, cx));
+            return cx.notify();
+        }
         if d.step == Step::SignIn {
             let s = d.get("server", cx);
             match io::read_link(&s) {
@@ -114,7 +129,7 @@ impl Be {
             let _ = be.update_in(cx, |be, w, cx| {
                 let was = be.e.phase;
                 match r.and_then(|v| be.e.signed_in(&url, &v)) {
-                    Ok(()) => { be.prefs.server = url; be.save_prefs(); be.door = None; if first { be.route = Route::Settings(Tab::People); crate::settings::open(be, Tab::People, w, cx); } let f = be.focus.clone(); w.focus(&f, cx); be.settle(was, w, cx); }
+                    Ok(()) => { be.prefs.server = url; be.save_prefs(); be.door = None; if first { be.route = Route::Settings(Tab::People); crate::settings::open(be, Tab::People, w, cx); } let f = be.focus.clone(); w.focus(&f, cx); be.settle(was, w, cx); w.defer(cx, crate::spaces::came_home); }
                     Err(e) if e.code == "not_ready" => be.door = Some(Door::from_link(url, Way::Setup(String::new()), w, cx)),
                     Err(e) => if let Some(d) = &mut be.door { d.busy = false; d.error = Some(e.text()); },
                 }
@@ -150,11 +165,11 @@ impl Be {
     pub fn door(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = th();
         let Some(d) = &self.door else { return div() };
-        let label = |n: &str| match n { "server" => t("Address of the group, or an invite link", "Địa chỉ nhóm, hoặc link mời"), "setup" => t("Setup key, from the file setup-key.txt", "Khóa thiết lập, trong file setup-key.txt"), "workspace" => t("Name of the group", "Tên nhóm"), "key" => t("Issue code", "Mã issue"), "name" => t("Your name", "Tên của bạn"), "handle" => t("Username", "Tên đăng nhập"), _ if d.step == Step::SignIn => t("Password", "Mật khẩu"), _ => t("Password, at least 10 characters", "Mật khẩu, ít nhất 10 ký tự") };
+        let label = |n: &str| match n { "server" => t("Address of the group, or an invite link", "Địa chỉ nhóm, hoặc link mời"), "setup" => t("Setup key, from the file setup-key.txt", "Khóa thiết lập, trong file setup-key.txt"), "workspace" => t("Name of the group", "Tên nhóm"), "key" => t("Issue code", "Mã issue"), "name" => t("Your name", "Tên của bạn"), "handle" => t("Username", "Tên đăng nhập"), _ if d.step == Step::Locked => t("Your old password", "Mật khẩu cũ"), _ if d.step == Step::SignIn => t("Password", "Mật khẩu"), _ => t("Password, at least 10 characters", "Mật khẩu, ít nhất 10 ký tự") };
         let mut form = col().gap(px(13.)).pt(px(18.));
         let mut skip = false;
         for (i, (n, f)) in d.fields.iter().enumerate() {
-            if !matches!(d.step, Step::SignIn | Step::Setup | Step::Join | Step::Reset | Step::Recover) { break; }
+            if !matches!(d.step, Step::SignIn | Step::Setup | Step::Join | Step::Reset | Step::Recover | Step::Locked) { break; }
             if skip { skip = false; continue; }
             let one = |n: &str, f: &Entity<Field>| {
                 let secret = n == "password";
@@ -167,11 +182,12 @@ impl Be {
             // The name of the group and its short code share a line.
             if *n == "workspace" { form = form.child(row().items_start().gap(px(12.)).child(one(n, f)).child(div().w(px(110.)).flex_none().child(one("key", &d.fields[i + 1].1)))); skip = true; } else { form = form.child(one(n, f)); }
         }
-        let go = match d.step { Step::SignIn => t("Sign in", "Đăng nhập"), Step::Setup => t("Set sail", "Ra khơi"), Step::Join => t("Come aboard", "Lên bè"), Step::Reset | Step::Recover => t("Save and sign in", "Lưu và đăng nhập"), _ => "" };
+        let go = match d.step { Step::SignIn => t("Sign in", "Đăng nhập"), Step::Setup => t("Set sail", "Ra khơi"), Step::Join => t("Come aboard", "Lên bè"), Step::Reset | Step::Recover => t("Save and sign in", "Lưu và đăng nhập"), Step::Locked => t("Open it", "Mở"), Step::Away if !d.busy => t("Try again", "Thử lại"), _ => "" };
         if let Some(e) = &d.error { form = form.child(row().gap(px(8.)).px(px(11.)).py(px(8.)).rounded(px(8.)).bg(c.bad_soft).text_color(c.bad).child(ic(Icon::WARNING_CIRCLE, 16.)).child(div().flex_1().min_w_0().child(e.clone()))); }
         if !go.is_empty() { form = form.child(btn("enter", Look::Main).w_full().h(px(40.)).text_size(px(14.)).when(d.busy, |d| d.opacity(0.7)).child(if d.busy { t("One moment…", "Chờ một chút…") } else { go }).on_click(cx.listener(|be, _, w, cx| be.enter(w, cx)))); }
         if d.step == Step::Asking { form = form.child(div().text_color(c.ink3).child(t("One moment…", "Chờ một chút…"))); }
-        if d.step != Step::SignIn { form = form.child(btn("back-in", Look::Quiet).w_full().child(t("I already have an account", "Tôi đã có tài khoản")).on_click(cx.listener(|be, _, w, cx| { let u = be.door.as_ref().map_or(String::new(), |d| d.url.clone()); be.door = Some(Door::sign_in(&u, w, cx)); cx.notify(); }))); }
+        if !self.home { form = form.child(btn("back-home", Look::Quiet).w_full().child(t("To my other spaces", "Về không gian khác")).on_click(|_, w, cx| crate::spaces::home(w, cx))); }
+        else if d.step != Step::SignIn { form = form.child(btn("back-in", Look::Quiet).w_full().child(t("I already have an account", "Tôi đã có tài khoản")).on_click(cx.listener(|be, _, w, cx| { let u = be.door.as_ref().map_or(String::new(), |d| d.url.clone()); be.door = Some(Door::sign_in(&u, w, cx)); cx.notify(); }))); }
         let lang = |en: bool, l: &'static str| segment_item(l, self.prefs.en == en).h(px(22.)).px(px(8.)).text_size(px(11.5)).child(l).on_click(cx.listener(move |be, _, w, cx| { crate::settings::set_english(be, en, w, cx); let u = be.door.as_ref().map_or(String::new(), |d| d.url.clone()); if be.door.as_ref().is_some_and(|d| d.step == Step::SignIn) { be.door = Some(Door::sign_in(&u, w, cx)); } }));
         let card = col().id("door").w(px(400.)).max_h(relative(0.94)).overflow_y_scroll().p(px(30.)).rounded(px(18.)).bg(c.card).shadow_2xl().occlude()
             .child(row().gap(px(9.)).child(sea::logo(32.)).child(div().font_family(SHOW).font_weight(FontWeight::BOLD).text_size(px(19.)).child("Raftmates")).child(div().flex_1()).child(segment("lang").child(lang(false, "VI")).child(lang(true, "EN"))))

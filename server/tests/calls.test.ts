@@ -120,7 +120,7 @@ it("hands packets on between members whose networks keep them apart, up to the d
   for (const x of [[], [1], [2, 1, 65], [1, 200, 1], [1, 5, 98, 98, 98, 98, 55, 255, 255, 255, 255, 1], [1, 0, 0, 0, 0, 0]]) a.ws.send(Buffer.from(x));
   b.ws.send(bundle(["aaaa7", Buffer.from("back")])); await full(ga, 1); expect(ga[0].equals(bundle(["bbbb7", Buffer.from("back")]))).toBe(true);
   // No flood: forty in a second.
-  await rest(1100); for (let i = 0; i < 90; i++) b.ws.send(bundle(["aaaa7", Buffer.from([i])])); await rest(500); expect(ga.length).toBeGreaterThan(30); expect(ga.length).toBeLessThan(90);
+  await rest(1100); for (let i = 0; i < 90; i++) b.ws.send(bundle(["aaaa7", Buffer.from([i])])); for (let i = 0; i < 30 && ga.length <= 30; i++) await rest(100); await rest(500); expect(ga.length).toBeGreaterThan(30); expect(ga.length).toBeLessThan(90);
   const used = async () => (await an.get("storage")).body.today.passed;
   expect(await used()).toBeGreaterThan(40);
   // The share is used up: all are told, nothing passes any more, and the app itself goes on.

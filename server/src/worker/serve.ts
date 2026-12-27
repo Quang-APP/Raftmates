@@ -1,6 +1,7 @@
 import { CHUNK } from "../shared/model";
 import type { Env } from "./index";
 import type { Hub } from "./hub";
+import { fileName } from "./spaces";
 import { Err, bearer, json } from "./util";
 
 const INLINE = /^(image\/(png|jpeg|gif|webp|avif)|video\/(mp4|webm)|audio\/(mpeg|mp4|ogg|wav)|application\/pdf)$/;
@@ -15,7 +16,7 @@ export function parseRange(h: string | null, size: number): [number, number] | n
   return s >= size || s > e ? "bad" : [s, e];
 }
 
-export async function serveFile(req: Request, env: Env, hub: DurableObjectStub<Hub>, id: string): Promise<Response> {
+export async function serveFile(req: Request, env: Env, hub: DurableObjectStub<Hub>, space: string, id: string): Promise<Response> {
   const a = await hub.fileFor(bearer(req), id);
   if ("error" in a) throw new Err(a.status!, a.error!);
   const inline = INLINE.test(a.mime) && !new URL(req.url).searchParams.has("download");
@@ -34,11 +35,11 @@ export async function serveFile(req: Request, env: Env, hub: DurableObjectStub<H
   h.set("content-length", String(e - s + 1));
   if (r) h.set("content-range", `bytes ${s}-${e}/${a.size}`);
   if (req.method === "HEAD") return new Response(null, { status: r ? 206 : 200, headers: h });
-  const body = await env.FILES.getByName(id).read(s, e);
+  const body = await env.FILES.getByName(fileName(space, id)).read(s, e);
   return new Response(body, { status: r ? 206 : 200, headers: h });
 }
 
-export async function putChunk(req: Request, env: Env, hub: DurableObjectStub<Hub>, id: string, n: number): Promise<Response> {
+export async function putChunk(req: Request, env: Env, hub: DurableObjectStub<Hub>, space: string, id: string, n: number): Promise<Response> {
   const len = Number(req.headers.get("content-length") ?? 0);
   if (len > CHUNK) throw new Err(413, "too_large");
   const a = await hub.uploadFor(bearer(req), id);
@@ -47,17 +48,17 @@ export async function putChunk(req: Request, env: Env, hub: DurableObjectStub<Hu
   if (n > last) throw new Err(400, "bad_chunk");
   const b = await req.arrayBuffer();
   if (b.byteLength !== want) throw new Err(400, "bad_chunk", "The upload was cut off");
-  await env.FILES.getByName(id).put(n, b);
+  await env.FILES.getByName(fileName(space, id)).put(n, b);
   return json({ ok: true });
 }
 
 /** A whole file in one request, from an agent: `curl -T picture.png …/api/drop/<ticket>`. The ticket came from the tool upload_file and works once. */
-export async function dropFile(req: Request, env: Env, hub: DurableObjectStub<Hub>, ticket: string): Promise<Response> {
+export async function dropFile(req: Request, env: Env, hub: DurableObjectStub<Hub>, space: string, ticket: string): Promise<Response> {
   const a = await hub.dropFor(ticket);
   if ("error" in a) throw new Err(a.status!, a.error!, a.message);
   const big = () => new Err(413, "too_large", `At most ${Math.floor(a.max / 1048576)} MB fit`);
   if (Number(req.headers.get("content-length") ?? 0) > a.max) throw big();
-  const store = env.FILES.getByName(a.id), piece = new Uint8Array(CHUNK), from = req.body?.getReader();
+  const store = env.FILES.getByName(fileName(space, a.id)), piece = new Uint8Array(CHUNK), from = req.body?.getReader();
   let n = 0, at = 0, size = 0, head = new Uint8Array(0);
   const put = async () => { const b = piece.slice(0, at); if (!n) head = b.slice(0, 65_536); await store.put(n++, b.buffer); at = 0; };
   try {

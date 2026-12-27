@@ -14,6 +14,8 @@ import { github } from "./github";
 import { discordText, validDiscord } from "./discord";
 import { type Agent, Pace, mcp } from "./mcp";
 import { SNAPSHOT_MODELS, readSnapshot } from "./snapshot";
+import * as spaces from "./spaces";
+import { MAIN, type From, type Glance, type Let, type Persona } from "./spaces";
 
 const HOUR = 3_600_000, DAY = 86_400_000, SESSION_DAYS = 60, NEVER = 253_402_300_799_000;
 const HANDLE = /^[a-z0-9][a-z0-9._-]{1,23}$/;
@@ -24,10 +26,15 @@ interface Sock { u: string; s: string; issue: string | null; edit: boolean; call
 /** Somebody's place in a call. All who sit in it know when it began, who began it and who was there and left, so nothing has to be written down. */
 interface Seated { room: string; leg: string; f: string; at: number; by: string; past: string[]; since: number }
 interface Me { user: User; sid: string }
+interface Used { read: number; written: number; requests: number; passed: number }
+/** Another object of this class, asked from afar. */
+type Later<T> = T extends (...a: infer A) => infer R ? (...a: A) => Promise<Awaited<R>> : never;
+export type Far = { [K in "tally" | "enroll" | "strike" | "glance" | "begin" | "arrive" | "welcome" | "left" | "usageHere" | "usageAll" | "keyUsed"]: Later<Hub[K]> };
 
 /**
- * The whole group lives in this one object: accounts, issues, live connections. Because one thread handles every
+ * A whole group lives in one such object: accounts, issues, live connections. Because one thread handles every
  * change in order, two people can never overwrite each other half-way, and everyone sees changes at once.
+ * There is one for the first group and one for each space, see spaces.ts.
  */
 export class Hub extends DurableObject<Env> {
   db: Db;
@@ -44,12 +51,18 @@ export class Hub extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = new Db(ctx.storage);
-    this.db.migrate();
+    // An object nobody made a group of stays empty, so that made-up addresses cost no storage.
+    if (this.db.exists()) this.db.migrate();
     // Answered by Cloudflare itself, without waking the object.
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
   }
 
   async fetch(req: Request): Promise<Response> {
+    if (!this.made) {
+      if (spaces.split(new URL(req.url).pathname)[0] !== MAIN || spaces.spaceOfKey(bearer(req)) !== MAIN) return json({ error: "gone", message: "This space is no longer there" }, 404);
+      this.db.migrate();
+    }
+    if (this.closing) return json({ error: "gone", message: "This space is no longer there" }, 404);
     this.db.usage.requests++;
     try {
       const r = await this.route(req, new URL(req.url));
@@ -60,7 +73,7 @@ export class Hub extends DurableObject<Env> {
 
   private async route(req: Request, url: URL): Promise<Response> {
     if (url.pathname === "/mcp") return this.agent(req);
-    const { db } = this, p = url.pathname.slice(5), k = `${req.method} ${p}`;
+    const { db } = this, p = spaces.split(url.pathname)[1].slice(5), k = `${req.method} ${p}`;
     if (k === "POST hooks/github") return github(this, req);
     // ---- without signing in ---------------------------------------------------------------------------
     switch (k) {
@@ -125,7 +138,16 @@ export class Hub extends DurableObject<Env> {
       case "POST logout":
         db.run(`DELETE FROM session WHERE id=?`, me.sid);
         this.kick((s) => s.s === me.sid);
+        await spaces.followed(this, user.id, { sid: me.sid });
         return json({ ok: true });
+
+      // spaces
+      case "GET spaces": return spaces.list(this, user);
+      case "POST spaces": return spaces.create(this, req, user, me.sid);
+      case "POST spaces/open": return spaces.open(this, req, user, me.sid);
+      case "POST spaces/join": return spaces.join(this, req, user, me.sid);
+      case "POST leave": return spaces.leave(this, user);
+      case "POST close": return spaces.close(this, req, user);
 
       // account
       case "GET account": return json({
@@ -133,7 +155,7 @@ export class Hub extends DurableObject<Env> {
       });
       case "DELETE session/:id": {
         const s = db.all<{ id: string }>(`SELECT id FROM session WHERE userId=?`, user.id).find((x) => x.id.slice(0, 16) === m![2]);
-        if (s) { db.run(`DELETE FROM session WHERE id=?`, s.id); this.kick((x) => x.s === s.id); }
+        if (s) { db.run(`DELETE FROM session WHERE id=?`, s.id); this.kick((x) => x.s === s.id); await spaces.followed(this, user.id, { sid: s.id }); }
         return json({ ok: true });
       }
       case "POST password": {
@@ -150,7 +172,7 @@ export class Hub extends DurableObject<Env> {
         const { name, read } = await readJson(req), n = String(name ?? "").replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g, "").trim();
         if (!n || n.length > 40) throw new Err(400, "bad_name", "Give the key a name of up to 40 characters");
         if (this.keys(user.id).length >= 20) throw new Err(409, "too_many", "You have 20 keys already. Remove one first");
-        const t = "rm_" + randomToken(24), id = newId();
+        const t = spaces.keyFor(this.space, randomToken(24)), id = newId();
         db.run(`INSERT INTO token VALUES (?,?,'agent',?,?,?,?,NULL)`, await sha(t), id, JSON.stringify({ name: n, read: read === true }), user.id, Date.now(), NEVER);
         return json({ id, token: t });
       }
@@ -183,9 +205,9 @@ export class Hub extends DurableObject<Env> {
       case "GET files/:id/parts": {
         const f = db.get("file", m![2]);
         if (!f || f.createdBy !== user.id) throw new Err(404, "gone");
-        return json({ ready: f.ready, parts: f.ready ? [] : await this.env.FILES.getByName(f.id).sizes() });
+        return json({ ready: f.ready, parts: f.ready ? [] : await this.store(f.id).sizes() });
       }
-      case "GET storage": return json(this.storageInfo(admin ? user.id : null));
+      case "GET storage": return json(await this.storageInfo(admin ? user.id : null));
       case "POST storage/purge": only(admin); return json(await this.purgeFiles(true));
 
       // links
@@ -252,7 +274,7 @@ export class Hub extends DurableObject<Env> {
   /** A key opens this one door and nothing else: it is no session, so the rest of the server doesn't know it. */
   private async agent(req: Request): Promise<Response> {
     const { db } = this, key = bearer(req), now = Date.now(), today = Math.floor(now / DAY);
-    const t = key?.startsWith("rm_") ? db.one(`SELECT id,data,createdBy,usedAt FROM token WHERE hash=? AND kind='agent'`, await sha(key)) : undefined, user = t && db.get("user", t.createdBy);
+    const t = /^rms?_/.test(key ?? "") ? db.one(`SELECT id,data,createdBy,usedAt FROM token WHERE hash=? AND kind='agent'`, await sha(key!)) : undefined, user = t && db.get("user", t.createdBy);
     if (!t || !user?.active) {
       if (key) await this.limit(req, "agent", 60);
       return json({ error: "signed_out", message: "Send a key made in Raftmates, under Settings > AI agent, as Authorization: Bearer rm_…" }, 401, { "www-authenticate": "Bearer" });
@@ -271,7 +293,7 @@ export class Hub extends DurableObject<Env> {
   // ==== sessions and accounts ================================================================================
   async who(req: Request): Promise<Me | null> { return this.session(bearer(req)); }
   private async session(token: string | null): Promise<Me | null> {
-    if (!token || token.length > 100) return null;
+    if (!this.made || this.closing || !token || token.length > 100) return null;
     const { db } = this, sid = await sha(token), s = db.one(`SELECT userId, seenAt FROM session WHERE id=?`, sid), now = Date.now();
     if (!s) return null;
     if (now - s.seenAt > SESSION_DAYS * DAY) { db.run(`DELETE FROM session WHERE id=?`, sid); return null; }
@@ -280,14 +302,15 @@ export class Hub extends DurableObject<Env> {
     if (now - s.seenAt > 6 * 3600_000) db.run(`UPDATE session SET seenAt=? WHERE id=?`, now, sid);
     return { user, sid };
   }
-  private async signIn(req: Request, userId: string): Promise<Response> {
-    const t = randomToken(), now = Date.now(), { db } = this;
-    db.run(`INSERT INTO session VALUES (?,?,?,?,?)`, await sha(t), userId, now, now, (req.headers.get("user-agent") ?? "").slice(0, 300));
+  private async signIn(req: Request, userId: string): Promise<Response> { return json({ ok: true, me: userId, token: (await this.openSession(userId, req.headers.get("user-agent") ?? "")).token }); }
+  async openSession(userId: string, ua: string): Promise<{ token: string; sid: string }> {
+    const t = randomToken(), sid = await sha(t), now = Date.now(), { db } = this;
+    db.run(`INSERT INTO session VALUES (?,?,?,?,?)`, sid, userId, now, now, ua.slice(0, 300));
     db.run(`DELETE FROM session WHERE userId=? AND id NOT IN (SELECT id FROM session WHERE userId=? ORDER BY seenAt DESC LIMIT 20)`, userId, userId);
-    return json({ ok: true, me: userId, token: t });
+    return { token: t, sid };
   }
   private vault() { return this.env.VAULT.getByName("vault"); }
-  private async checkPassword(userId: string | null, pw: string): Promise<boolean> {
+  async checkPassword(userId: string | null, pw: string): Promise<boolean> {
     const c = userId ? this.db.one(`SELECT salt,hash FROM cred WHERE userId=?`, userId) : undefined;
     // An unknown name takes as long as a known one, so names can't be guessed from the timing.
     const ok = await this.vault().verify(pw.slice(0, 200), c?.salt ?? "AAAAAAAAAAAAAAAAAAAAAA", c?.hash ?? "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
@@ -300,16 +323,18 @@ export class Hub extends DurableObject<Env> {
     if (COMMON.has(l) || new Set(l).size < 4 || l.includes(handle) && l.length < handle.length + 6) throw new Err(400, "weak_password", "This password is too easy to guess");
     return pw;
   }
-  private async setPassword(user: User, pw: unknown, keep: string | null) {
+  /** `given`: somebody else opened the way to this new password, so it opens nothing outside this group. */
+  private async setPassword(user: User, pw: unknown, keep: string | null, given = false) {
     const h = await this.vault().hash(this.goodPassword(pw, user.handle)), { db } = this;
     db.run(`INSERT OR REPLACE INTO cred VALUES (?,?,?,?)`, user.id, h.salt, h.hash, Date.now());
     db.run(`DELETE FROM session WHERE userId=? AND id<>?`, user.id, keep ?? "");
     this.kick((s) => s.u === user.id && s.s !== keep);
+    await spaces.followed(this, user.id, { cred: true, lock: given, keep });
   }
   private ip(req: Request) { return req.headers.get("cf-connecting-ip") ?? "local"; }
   /** At most `max` tries per address in 15 minutes. */
   private async limit(req: Request, what: string, max: number) { this.hit(`${what}|${this.ip(req)}`, max); }
-  private hit(key: string, max: number) {
+  hit(key: string, max: number) {
     const now = Date.now(), { db } = this;
     const n = db.one<{ n: number }>(`SELECT COUNT(*) n FROM attempt WHERE k=? AND at>?`, key, now - 900_000)!.n;
     if (n >= max) throw new Err(429, "slow_down", "Too many tries. Wait 15 minutes and try again.");
@@ -342,25 +367,31 @@ export class Hub extends DurableObject<Env> {
       seed(db, a.lang !== "en");
       db.setMeta("ready", "1");
     });
-    this.burnKey();
+    await this.burnKey();
     await this.schedule();
     return this.signIn(req, user.id);
   }
   /** A setup link works once, so an old one in a chat log is worthless. */
-  private burnKey() { this.db.setMeta("usedKey", this.env.SETUP_HASH!); }
+  private async burnKey() { await this.keyUsed(true); }
+  /** One key for the whole server, so the first group remembers for all whether it was used. */
+  async keyUsed(burn: boolean): Promise<boolean> {
+    if (this.space !== MAIN) return this.main().keyUsed(burn);
+    if (burn) this.db.setMeta("usedKey", this.env.SETUP_HASH!);
+    return this.env.SETUP_HASH === this.db.meta("usedKey");
+  }
   /** Only the fingerprint of the key was deployed, so compare fingerprints. */
   private async rightKey(k: unknown) { return !!this.env.SETUP_HASH && sameSecret(await sha(String(k ?? "")), this.env.SETUP_HASH); }
   private async recover(req: Request): Promise<Response> {
     const { db } = this, a = await readJson(req);
     await this.limit(req, "recover", 10);
     if (!db.meta("ready")) throw new Err(400, "not_ready");
-    if (!(await this.rightKey(a.key)) || this.env.SETUP_HASH === db.meta("usedKey")) throw new Err(403, "bad_key", "This link is not right or was already used");
+    if (!(await this.rightKey(a.key)) || (await this.keyUsed(false))) throw new Err(403, "bad_key", "This link is not right or was already used");
     const owners = db.list("user", `WHERE role='owner' AND active=1`);
     if (a.password === undefined) return json({ owners: owners.map((o) => ({ handle: o.handle, name: o.name })) });
     const u = owners.find((o) => o.handle === a.handle);
     if (!u) throw new Err(404, "gone");
     await this.setPassword(u, a.password, null);
-    this.burnKey();
+    await this.burnKey();
     return this.signIn(req, u.id);
   }
   private async login(req: Request): Promise<Response> {
@@ -379,7 +410,7 @@ export class Hub extends DurableObject<Env> {
     this.db.run(`INSERT INTO token VALUES (?,?,?,?,?,?,?,NULL)`, await sha(t), newId(), kind, data, by, now, now + ttl);
     return t;
   }
-  private async token(t: unknown, kind: string): Promise<Record<string, any>> {
+  async token(t: unknown, kind: string): Promise<Record<string, any>> {
     const r = typeof t === "string" ? this.db.one(`SELECT * FROM token WHERE hash=? AND kind=? AND expiresAt>?`, await sha(t), String(kind), Date.now()) : undefined;
     if (!r || !["invite", "reset"].includes(kind) || (kind === "invite" && JSON.parse(r.data).uses < 1)) throw new Err(404, "bad_link", "This link has expired or was already used");
     return r;
@@ -406,14 +437,15 @@ export class Hub extends DurableObject<Env> {
     await this.limit(req, "reset", 20);
     const t = await this.token(a.token, "reset"), u = db.get("user", t.data);
     if (!u?.active) throw new Err(404, "bad_link");
-    await this.setPassword(u, a.password, null);
+    await this.setPassword(u, a.password, null, t.createdBy !== u.id);
     db.run(`DELETE FROM token WHERE hash=?`, t.hash);
     return this.signIn(req, u.id);
   }
 
   // ==== data ====================================================================================================
   private bootstrap(url: URL, user: User): Response {
-    if (this.db.meta("origin") !== url.origin) this.db.setMeta("origin", url.origin);
+    const home = spaces.base(url.origin, this.space);
+    if (this.db.meta("origin") !== home) this.db.setMeta("origin", home);
     const { db } = this, s = url.searchParams.get("since");
     if (s !== null && /^\d+$/.test(s)) { const d = db.since(Number(s), user.id); if (d) { d.changes.push(...this.seats(user.id)); return json({ me: user.id, delta: d }); } }
     const full: Record<string, unknown[]> = {};
@@ -447,7 +479,7 @@ export class Hub extends DurableObject<Env> {
     if (events.length) this.announce(events, who.user);
     return { seq: r.seq || db.seq(), changes: uid ? db.news(r.changes, uid) : [] };
   }
-  private broadcast(changes: Touched[], seq: number, actor: string | null, mid?: string, hush = false) {
+  broadcast(changes: Touched[], seq: number, actor: string | null, mid?: string, hush = false) {
     if (!changes.length) return;
     const socks = this.ctx.getWebSockets(), cache = new Map<string, string>();
     for (const ws of socks) {
@@ -599,6 +631,7 @@ export class Hub extends DurableObject<Env> {
       if (x.ws !== ws) try { x.ws.send(JSON.stringify({ t: "moved" })); } catch { /* closing */ }
     }
     a = ws.deserializeAttachment() as Sock;
+    this.ctx.waitUntil(this.together().catch(() => {}));
     const here = this.seated().filter((x) => x.a.call.room === r.id), now = Date.now();
     if (here.length >= CALL_MOST) { this.tellCalls(); return ws.send(JSON.stringify({ t: "no", room: r.id, why: "full" })); }
     if (here.length) ({ past, at, by } = here[0].a.call);
@@ -649,7 +682,7 @@ export class Hub extends DurableObject<Env> {
   private passLeft() {
     const day = this.today();
     if (this.spent.day !== day) { if (this.spent.day) this.passed = 0; this.spent = { day, n: JSON.parse(this.db.meta(day) ?? "{}").passed ?? 0 }; }
-    return this.passMost - this.spent.n - this.passed;
+    return this.passMost - this.spent.n - this.passed - (this.elsewhere.day === day ? this.elsewhere.passed : 0);
   }
   /**
    * Hands packets on between two members whose networks let nothing through between them. The packets are locked for the other end, so
@@ -683,7 +716,7 @@ export class Hub extends DurableObject<Env> {
       i = end + size;
     }
     // Written down now and then: this object may be put away and forget.
-    if (this.passed >= 500 || left <= 0) this.keepUsage();
+    if (this.passed >= 500 || left <= 0) { this.keepUsage(); this.ctx.waitUntil(this.together().catch(() => {})); }
     if (left <= 0) this.tellCalls();
   }
   private presence(gone?: WebSocket) {
@@ -699,7 +732,7 @@ export class Hub extends DurableObject<Env> {
     const msg = JSON.stringify({ t: "presence", people: [...people.values()] });
     for (const w of socks) try { w.send(msg); } catch { /* closing */ }
   }
-  private kick(f: (s: Sock) => boolean) {
+  kick(f: (s: Sock) => boolean) {
     for (const w of this.ctx.getWebSockets()) { const a = w.deserializeAttachment() as Sock | null; if (a && f(a)) try { w.close(4001, "signed out"); } catch { /* closing */ } }
   }
   private dropInactive() { this.kick((s) => !this.db.get("user", s.u)?.active); }
@@ -725,17 +758,19 @@ export class Hub extends DurableObject<Env> {
   private static BUSY = "This upload address is used up. Ask upload_file for a new one";
   /** A place to send one file to, for a quarter of an hour. */
   async dropMake(user: User, via: string, name: string, issueId: string | null): Promise<string> {
-    if (this.used() + 1 > STORAGE_CAP) throw new Err(507, "storage_full", "The group's free storage is full");
+    await this.together();
+    if (this.used() + 1 > this.cap()) throw new Err(507, "storage_full", "The group's free storage is full");
     return this.issueToken("drop", JSON.stringify({ name, issueId, via, file: newId() }), user.id, 900_000);
   }
   private async drop(ticket: string) {
+    if (!this.made || this.closing) return null;
     const t = this.db.one(`SELECT * FROM token WHERE hash=? AND kind='drop' AND expiresAt>?`, await sha(ticket), Date.now()), user = t && this.db.get("user", t.createdBy);
     return t && user?.active && RANK[user.role] >= RANK.member ? { hash: t.hash as string, user, ...(JSON.parse(t.data) as { name: string; issueId: string | null; via: string; file: string }) } : null;
   }
   async dropFor(ticket: string): Promise<{ error?: string; message?: string; status?: number; id: string; max: number }> {
     this.db.usage.requests++;
     const d = await this.drop(ticket);
-    return d ? { id: d.file, max: Math.min(DROP_MAX, STORAGE_CAP - this.used()) } : { error: "gone", message: Hub.BUSY, status: 404, id: "", max: 0 };
+    return d ? { id: d.file, max: Math.min(DROP_MAX, this.cap() - this.used()) } : { error: "gone", message: Hub.BUSY, status: 404, id: "", max: 0 };
   }
   async dropped(ticket: string, size: number, head: Uint8Array): Promise<{ error?: string; message?: string; status?: number; file: string; type: string; markdown: string; attached_to?: string }> {
     const { db } = this, d = await this.drop(ticket), none = { file: "", type: "", markdown: "" };
@@ -751,8 +786,11 @@ export class Hub extends DurableObject<Env> {
     return { file: d.file, type: mime, markdown: `![${d.name.replace(/([\\[\]])/g, "\\$1")}](file:${d.file})`, ...(i && !i.trashedAt ? { attached_to: `${db.get("workspace", "ws")!.key}-${i.number}` } : {}) };
   }
   /** The bytes of a small file, for an agent that wants to look at it. */
-  async bytesOf(f: FileMeta): Promise<Uint8Array> { return new Uint8Array(await new Response(await this.env.FILES.getByName(f.id).read(0, f.size - 1)).arrayBuffer()); }
-  private used(): number {
+  async bytesOf(f: FileMeta): Promise<Uint8Array> { return new Uint8Array(await new Response(await this.store(f.id).read(0, f.size - 1)).arrayBuffer()); }
+  store(id: string) { return this.env.FILES.getByName(spaces.fileName(this.space, id)); }
+  /** What this group may hold: all of it, less what the others hold. */
+  private cap() { return Math.max(0, STORAGE_CAP - this.elsewhere.used); }
+  used(): number {
     return (this.db.one<{ s: number | null }>(`SELECT SUM(size) s FROM file`)!.s ?? 0) + (this.db.one<{ s: number | null }>(`SELECT SUM(size) s FROM backup`)!.s ?? 0);
   }
   private async fileInit(req: Request, me: Me, url: URL): Promise<Response> {
@@ -763,7 +801,8 @@ export class Hub extends DurableObject<Env> {
     if (a.size > (a.kind === "avatar" || a.kind === "thumb" ? 1_500_000 : a.kind === "emoji" ? MAX_EMOJI : MAX_FILE)) throw new Err(413, "too_large", "This file is too large");
     const old = db.get("file", a.id);
     if (old && !restoring) { if (old.createdBy === me.user.id && !old.ready && old.size === a.size) return json({ ok: true }); throw new Err(409, "exists"); }
-    if (!restoring || !old) if (this.used() + a.size > STORAGE_CAP) throw new Err(507, "storage_full", "The group's free storage is full");
+    await this.together();
+    if (!restoring || !old) if (this.used() + a.size > this.cap()) throw new Err(507, "storage_full", "The group's free storage is full");
     const num = (v: unknown, max: number) => (typeof v === "number" && v > 0 && v <= max ? v : null);
     const f: FileMeta = {
       id: a.id, issueId: null, name: String(a.name || "file").replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069/\\]/g, "_").slice(0, 200), mime: "application/octet-stream", size: a.size, kind: a.kind,
@@ -771,6 +810,8 @@ export class Hub extends DurableObject<Env> {
       thumbId: typeof a.thumbId === "string" && db.get("file", a.thumbId)?.createdBy === me.user.id ? a.thumbId : null, createdBy: me.user.id, createdAt: Date.now(), ready: false, deletedAt: null,
       originalSize: num(a.originalSize, 1e11),
     };
+    // Somebody may have been quicker while the other groups were asked.
+    if (!old && db.get("file", a.id)) throw new Err(409, "exists");
     db.put("file", old ? { ...old, ready: false, size: a.size, createdBy: me.user.id } : f, false);
     return json({ ok: true });
   }
@@ -778,7 +819,7 @@ export class Hub extends DurableObject<Env> {
     const { db } = this, f = db.get("file", id);
     if (!f || f.createdBy !== user.id) throw new Err(404, "gone");
     if (f.ready) return json(f);
-    const store = this.env.FILES.getByName(id), sizes = await store.sizes(), n = Math.ceil(f.size / CHUNK);
+    const store = this.store(id), sizes = await store.sizes(), n = Math.ceil(f.size / CHUNK);
     if (sizes.length !== n || sizes.reduce((s, x) => s + x[1], 0) !== f.size) throw new Err(409, "incomplete", "The upload is not complete");
     // Trust the bytes, not the name.
     let mime = sniff(await store.head()) ?? "application/octet-stream";
@@ -791,22 +832,24 @@ export class Hub extends DurableObject<Env> {
     db.put("file", next, false);
     return json(next);
   }
-  private storageInfo(admin: string | null) {
+  private async storageInfo(admin: string | null) {
     const { db } = this;
+    await this.together();
+    const today = await (this.space === MAIN ? this.usageAll() : this.main().usageAll());
     const by = db.all(`SELECT kind, COUNT(*) n, SUM(size) size FROM file WHERE deletedAt IS NULL GROUP BY kind`);
     const del = db.one(`SELECT COUNT(*) n, COALESCE(SUM(size),0) size FROM file WHERE deletedAt IS NOT NULL`)!;
     return {
-      used: this.used(), cap: STORAGE_CAP, database: this.ctx.storage.sql.databaseSize, by, deleted: del,
+      used: this.used(), cap: this.cap(), database: this.ctx.storage.sql.databaseSize, by, deleted: del,
       saved: db.one<{ s: number | null }>(`SELECT SUM(originalSize - size) s FROM file WHERE originalSize > size`)!.s ?? 0,
       largest: admin ? db.list("file", `WHERE deletedAt IS NULL AND ready=1 AND kind NOT IN ('thumb','avatar','emoji') ORDER BY size DESC LIMIT 40`).filter((f) => db.visible("file", f, admin)).slice(0, 12) : [],
-      today: this.usageToday(), passMost: this.passMost,
+      today, passMost: this.passMost,
     };
   }
   /** Removes the bytes of files deleted 35 days ago (longer than any backup lives), or all deleted files when asked. */
   async purgeFiles(all = false): Promise<{ files: number }> {
     const { db } = this, now = Date.now();
     const rows = db.list("file", all ? `WHERE deletedAt IS NOT NULL LIMIT 300` : `WHERE deletedAt<? OR (createdAt<? AND deletedAt IS NULL AND (ready=0 OR (issueId IS NULL AND kind<>'avatar' AND id NOT IN (SELECT fileId FROM emoji)))) LIMIT 300`, ...(all ? [] : [now - 35 * DAY, now - 2 * DAY]));
-    for (const f of rows) { await this.env.FILES.getByName(f.id).wipe(); this.commitQuiet(() => db.del("file", f)); }
+    for (const f of rows) { await this.store(f.id).wipe(); this.commitQuiet(() => db.del("file", f)); }
     return { files: rows.length };
   }
   private commitQuiet(f: () => void) { const r = this.db.tx(f); this.broadcast(r.changes, r.seq, null); }
@@ -873,7 +916,7 @@ export class Hub extends DurableObject<Env> {
   async backup(kind: "auto" | "manual" | "before") {
     const { db } = this, id = newId();
     const z = new Uint8Array(await new Response(new Blob([JSON.stringify(this.snapshot(null))]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer());
-    const store = this.env.FILES.getByName("backup-" + id);
+    const store = this.store("backup-" + id);
     for (let i = 0; i * CHUNK < z.byteLength; i++) await store.put(i, z.slice(i * CHUNK, (i + 1) * CHUNK).buffer);
     const row = { id, at: Date.now(), size: z.byteLength, kind, issues: db.one<{ n: number }>(`SELECT COUNT(*) n FROM issue`)!.n };
     db.run(`INSERT INTO backup VALUES (?,?,?,?,?)`, row.id, row.at, row.size, row.kind, row.issues);
@@ -881,12 +924,12 @@ export class Hub extends DurableObject<Env> {
     const all = db.all(`SELECT id,at,kind FROM backup ORDER BY at DESC`), keep = new Set<string>(), weeks = new Set<number>();
     all.filter((b) => b.kind === "auto").forEach((b, i) => { const w = Math.floor(b.at / (7 * DAY)); if (i < 7 || (!weeks.has(w) && Date.now() - b.at < 28 * DAY)) keep.add(b.id); weeks.add(w); });
     all.filter((b) => b.kind !== "auto").slice(0, 5).forEach((b) => keep.add(b.id));
-    for (const b of all) if (!keep.has(b.id)) { await this.env.FILES.getByName("backup-" + b.id).wipe(); db.run(`DELETE FROM backup WHERE id=?`, b.id); }
+    for (const b of all) if (!keep.has(b.id)) { await this.store("backup-" + b.id).wipe(); db.run(`DELETE FROM backup WHERE id=?`, b.id); }
     return row;
   }
   private async readBackup(id: string): Promise<unknown> {
     const size = this.db.one<{ size: number }>(`SELECT size FROM backup WHERE id=?`, id)!.size;
-    const s = await this.env.FILES.getByName("backup-" + id).read(0, size - 1);
+    const s = await this.store("backup-" + id).read(0, size - 1);
     return new Response(s.pipeThrough(new DecompressionStream("gzip"))).json();
   }
   private async restore(input: unknown): Promise<Response> {
@@ -922,13 +965,19 @@ export class Hub extends DurableObject<Env> {
     return json({ ok: true, issues: snap.data.issue.length });
   }
 
-  private async schedule() {
+  async schedule() {
     // 03:10 in Vietnam is 20:10 UTC: quiet hours, and well inside one day's free allowance.
     const d = new Date(); d.setUTCHours(20, 10, 0, 0);
     if (+d <= Date.now() + 60_000) d.setUTCDate(d.getUTCDate() + 1);
     await this.ctx.storage.setAlarm(+d);
   }
   async alarm() {
+    if (!this.made) return;
+    if (this.closing) {
+      await this.ctx.storage.setAlarm(Date.now() + 5000);
+      if (await spaces.wipe(this)) { await this.ctx.storage.deleteAlarm(); await this.ctx.storage.deleteAll(); this.done = false; this.name = undefined; }
+      return;
+    }
     // Plan the next day first, so one bad night never stops the ones after it.
     await this.schedule();
     const { db } = this, now = Date.now();
@@ -941,9 +990,46 @@ export class Hub extends DurableObject<Env> {
     db.run(`DELETE FROM card WHERE at<?`, now - 120 * DAY);
     const floor = db.one<{ s: number | null }>(`SELECT MAX(seq) s FROM sync WHERE at<? AND seq<(SELECT MAX(seq) FROM sync)`, now - 30 * DAY)?.s;
     if (floor) { db.run(`DELETE FROM sync WHERE seq<=?`, floor); db.setMeta("syncFloor", String(floor)); }
+    db.run(`DELETE FROM visit WHERE sid NOT IN (SELECT id FROM session)`);
     await this.purgeFiles();
+    await this.together().catch(() => {});
     const seq = String(db.seq());
     if (db.meta("backupSeq") !== seq) { await this.backup("auto"); db.setMeta("backupSeq", seq); }
+  }
+
+  // ==== spaces, see spaces.ts ===============================================================================================
+  /** Which one this is. The first group has no such note. */
+  get space(): string { return (this.name ??= (this.made && this.db.meta("space")) || MAIN); }
+  private name: string | undefined;
+  get made(): boolean { return (this.done ||= this.db.exists()); }
+  private done = false;
+  get closing(): boolean { return this.made && !!this.db.meta("closing"); }
+  main(): Far { return this.env.HUB.getByName(MAIN) as unknown as Far; }
+  other(space: string): Far { return this.env.HUB.getByName(spaces.hubName(space)) as unknown as Far; }
+  socketsOf(userId: string) { return this.ctx.getWebSockets(userId); }
+  ctxAlarm(at: number) { return this.ctx.storage.setAlarm(at); }
+  /** What all other groups on this server use of what is free for all together. */
+  private elsewhere = { used: 0, passed: 0, day: "" };
+  async together() {
+    const day = this.today(), mine: [string, number, string, number] = [this.space, this.used(), day, this.passedHere()];
+    this.elsewhere = { ...(this.space === MAIN ? spaces.tally(this, ...mine) : await this.main().tally(...mine)), day };
+  }
+  passedHere() { return this.passMost - this.passLeft() - (this.elsewhere.day === this.today() ? this.elsewhere.passed : 0); }
+  // These are called by other objects of this class, never from outside.
+  tally(id: string, used: number, day: string, passed: number): { used: number; passed: number } { return spaces.tally(this, id, used, day, passed); }
+  enroll(id: string, by: string): { error?: string } { return spaces.enroll(this, id, by); }
+  strike(id: string): void { spaces.strike(this, id); }
+  glance(uid: string): Glance { return spaces.glance(this, uid); }
+  begin(id: string, a: { name: string; key: string; tz: string; vi: boolean }, p: Persona, f: From): Promise<Let> { return spaces.found(this, id, a, p, f); }
+  arrive(uid: string, f: From, password: string | null): Promise<Let> { return spaces.arrive(this, uid, f, password); }
+  welcome(token: string, p: Persona, uid: string | null, f: From): Promise<Let> { return spaces.welcome(this, token, p, uid, f); }
+  left(uid: string, home: string, homeUid: string, w: { sid?: string; keep: string | null; cred: { salt: string; hash: string } | null }): void { spaces.left(this, uid, home, homeUid, w); }
+  usageHere(): Used { return this.made ? this.usageToday() : { read: 0, written: 0, requests: 0, passed: 0 }; }
+  /** Today's use of all groups together, since they share one free allowance. */
+  async usageAll(): Promise<Used> {
+    const l = [this.usageHere(), ...(await Promise.all(spaces.known(this).map((id) => this.other(id).usageHere().catch(() => null))))], sum = { read: 0, written: 0, requests: 0, passed: 0 };
+    for (const u of l) if (u) for (const k of Object.keys(sum) as (keyof typeof sum)[]) sum[k] += u[k];
+    return sum;
   }
 
   private today() { return "usage:" + new Date().toISOString().slice(0, 10); }

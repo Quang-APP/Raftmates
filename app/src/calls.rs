@@ -107,10 +107,12 @@ fn sign(be: &Be, c: Cue) { if !be.prefs.voice.no_signs && let Some(n) = &be.call
 // ---- coming and going
 pub fn join(be: &mut Be, room: Id, w: &mut Window, cx: &mut Context<Be>) {
     quiet_ring(be);
+    crate::spaces::come(be, w, cx);
     if be.calls.now.as_ref().is_some_and(|n| n.room == room) { return be.go(Route::Room(room), w, cx); }
     if be.e.net != Net::Online { return be.bad(t("A call needs a connection to the group.", "Cần có kết nối tới nhóm mới gọi được."), cx); }
     if !be.s().rooms.get(&room).is_some_and(|r| may_call(be, r)) { return; }
     leave(be, true, cx);
+    crate::spaces::hang_up(be, cx);
     stop_trial(be);
     let leg = token(9);
     let (tx, rx) = async_channel::unbounded();
@@ -148,6 +150,9 @@ pub fn leave(be: &mut Be, hush: bool, cx: &mut Context<Be>) {
 /// What I have on goes to the server, which tells the others.
 fn tell(be: &mut Be) { if let Some(n) = &be.calls.now { let (r, l, f) = (n.room, n.leg.clone(), n.flags()); be.e.sit(r, &l, &f); } }
 
+/// Another space comes to the front: the call goes on, but no longer fills the screen.
+pub fn shrink(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) { be.calls.pop = None; if be.calls.now.as_ref().is_some_and(|n| n.view == View::Full) { set_view(be, View::Whole, w, cx); } }
+
 /// The server's list has changed.
 pub fn changed(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
     if let Some(n) = &be.calls.now { n.line.pass(be.e.pass == Some(true)); }
@@ -162,6 +167,7 @@ pub fn changed(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
         let (Some(r), Some(who), true) = (be.s().rooms.get(&c.room).cloned(), be.s().users.get(&c.by).map(|u| u.name.to_string()), new) else { continue };
         if chat::level(be.s(), r.id) != Level::All { continue; }
         let away = !w.is_window_active();
+        let far = !be.front;
         if r.kind == RoomKind::Dm {
             if away && !be.prefs.quiet { be.tell_system(r.id, t(format!("{who} is calling you"), format!("{who} đang gọi bạn")), t("Press to answer", "Bấm để trả lời").into(), w, cx); }
             ring(be, r.id, c.by, w, cx);
@@ -170,17 +176,18 @@ pub fn changed(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
             let words = t(format!("{who} started a call in {title}"), format!("{who} mở cuộc gọi ở {title}"));
             be.sound(sound::When::Chat);
             if away && !be.prefs.quiet { be.tell_system(r.id, words.clone(), t("Press to have a look", "Bấm để xem").into(), w, cx); }
-            if be.route != Route::Room(r.id) { be.toast_open(words, r.id, cx); }
+            if far || be.route != Route::Room(r.id) { be.toast_open(words, r.id, cx); }
         }
     }
     cx.notify();
 }
 fn ring(be: &mut Be, room: Id, by: Id, w: &mut Window, cx: &mut Context<Be>) {
-    if be.calls.now.is_none() && !be.prefs.mute { sound::ring(Some(cues::cue(Cue::Ring)), cues::level(Cue::Ring)); }
+    if be.calls.now.is_none() && !be.prefs.mute && !crate::spaces::calling(be, cx) { sound::ring(Some(cues::cue(Cue::Ring)), cues::level(Cue::Ring)); }
     let beat = cx.spawn_in(w, async move |be, cx| { cx.background_executor().timer(Duration::from_secs(32)).await; let _ = be.update(cx, |be, cx| { quiet_ring(be); cx.notify(); }); });
+    crate::field::RINGS.store(true, std::sync::atomic::Ordering::Relaxed);
     be.calls.ring = Some(Ring { room, by, since: Instant::now(), _beat: beat });
 }
-pub fn quiet_ring(be: &mut Be) { sound::ring(None, 0.); be.calls.ring = None; }
+pub fn quiet_ring(be: &mut Be) { if be.calls.ring.take().is_some() { sound::ring(None, 0.); crate::field::RINGS.store(false, std::sync::atomic::Ordering::Relaxed); } }
 pub fn refuse(be: &mut Be, cx: &mut Context<Be>) { if let Some(r) = &be.calls.ring { be.e.refuse(r.room); } quiet_ring(be); cx.notify(); }
 pub fn refused(be: &mut Be, room: Id, user: Id, cx: &mut Context<Be>) {
     if Some(user) == be.me() { quiet_ring(be); return cx.notify(); }
@@ -345,12 +352,12 @@ fn beat(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
 /// Asks everybody for just those pictures that stand on the screen, no higher than they stand there.
 fn look(be: &Be, w: &Window) {
     let Some(n) = &be.calls.now else { return };
-    let here = be.route == Route::Room(n.room);
+    let here = be.front && be.route == Route::Room(n.room);
     let sizes = n.sizes.borrow();
     let small = |l: &str, k: Kind| { let h = sizes.get(&(l.to_string(), k)).copied().unwrap_or(360) as f32 * w.scale_factor(); [180u32, 270, 360, 540, 720, 1080].into_iter().find(|x| *x as f32 >= h * 0.9).unwrap_or(0) };
     for m in &n.mates {
         if m.leg == n.leg { continue; }
-        let s = m.has('s') && n.open.contains(&m.leg) && (here || floating(be).is_some_and(|f| f == (m.leg.clone(), Kind::Screen)));
+        let s = m.has('s') && n.open.contains(&m.leg) && (here || be.front && floating(be).is_some_and(|f| f == (m.leg.clone(), Kind::Screen)));
         let c = m.has('c') && here && sizes.contains_key(&(m.leg.clone(), Kind::Camera));
         let h = if s { small(&m.leg, Kind::Screen) } else { small(&m.leg, Kind::Camera) };
         n.line.watch(&m.leg, s, c, if s && c { h.max(small(&m.leg, Kind::Camera)) } else { h });
@@ -448,6 +455,8 @@ fn hold_key(be: &mut Be) {
 /// The key to speak, as this window hears it. The only way where the system hides the keys of other windows.
 pub fn spoken_key(be: &Be, key: &str, down: bool) { if be.prefs.voice.o.mic.push && be.prefs.voice.key == key && let Some(n) = be.calls.now.as_ref().filter(|n| n._key.is_none()) { n.line.hold(down); } }
 /// Keys that work wherever I am while I am in a call.
+/// The keys that mean a call, whatever is on the screen.
+pub fn takes(be: &Be, name: &str) -> bool { be.calls.ring.is_some() && ["ctrl-shift-enter", "ctrl-shift-backspace"].contains(&name) || be.calls.now.is_some() && ["ctrl-shift-m", "ctrl-shift-d", "ctrl-shift-s", "ctrl-shift-v", "ctrl-shift-h", "ctrl-shift-e", "f11"].contains(&name) }
 pub fn key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> bool {
     if be.calls.pop.is_some() && name == "escape" { unpop(be, w, cx); return true; }
     if be.calls.ring.is_some() { match name { "ctrl-shift-enter" => { let r = be.calls.ring.as_ref().map(|r| r.room); if let Some(r) = r { join(be, r, w, cx); } return true; } "ctrl-shift-backspace" => { refuse(be, cx); return true; } _ => {} } }
@@ -455,7 +464,7 @@ pub fn key(be: &mut Be, name: &str, w: &mut Window, cx: &mut Context<Be>) -> boo
     match name {
         "ctrl-shift-m" => mute(be, cx), "ctrl-shift-d" => deafen(be, cx), "ctrl-shift-s" => share(be, w, cx), "ctrl-shift-v" => camera(be, cx), "ctrl-shift-h" => hand(be, cx),
         "ctrl-shift-e" => leave(be, false, cx),
-        "f11" => { let v = if n.view == View::Full { View::Whole } else { View::Full }; let r = n.room; be.go(Route::Room(r), w, cx); set_view(be, v, w, cx); }
+        "f11" => { crate::spaces::come(be, w, cx); let v = if n.view == View::Full { View::Whole } else { View::Full }; let r = n.room; be.go(Route::Room(r), w, cx); set_view(be, v, w, cx); }
         "escape" if n.view == View::Full => set_view(be, View::Whole, w, cx),
         _ => return false,
     }
@@ -489,6 +498,7 @@ impl Sharing {
     pub fn of(l: Vec<screen::Source>) -> Sharing { let mut s = Sharing { list: vec![], at: None, _task: Task::ready(()) }; s.put(l); s }
 }
 fn pick_screen(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
+    crate::spaces::come(be, w, cx);
     enum Seen { List(Vec<screen::Source>), Pic(String, RenderImage) }
     let (tx, rx) = async_channel::unbounded();
     // Looks again while the list is open, for what was opened or closed meanwhile. A picture of each window takes a moment, so they come one after another.

@@ -319,3 +319,75 @@ fn a_call_goes_through_the_server() {
     assert!(got(&binh).iter().step_by(2).zip(0..8u8).all(|(b, n)| *b == bag("aaaa1", &[n; 300])));
     binh.e.pass(bag("aaaa1", b"back")); an.until("the answer", |m| got(m) == [bag("bbbb1", b"back")]);
 }
+
+/// A space beside the first group, through the app's own way of talking to the server.
+#[test]
+fn a_space_is_a_group_of_its_own() {
+    use raftmates_core::{chat::{self, Said}, io::{self, Way}};
+    let s = Server::start();
+    let mut an = Me::setup(&s.url);
+    let mut binh = an.invite("Bình", "binh", "member");
+    let secret = issue(&mut an, "Việc của nhóm đầu");
+    an.settle(); binh.until("the issue", |m| m.e.store.issues.contains_key(&secret));
+    let home = an.e.http().unwrap().clone();
+
+    // Made in one go, and empty but for me.
+    let v = home.post("spaces", &json!({"name": "Dự án riêng", "key": "DAR", "lang": "vi"})).unwrap();
+    let url = io::beside(&s.url, v["id"].as_str().unwrap());
+    let mut mine = Me::with(&url, &v);
+    assert_eq!((mine.e.store.issues.len(), mine.e.store.users.len(), &*mine.e.store.ws().unwrap().name, mine.e.store.is_admin()), (0, 1, "Dự án riêng", true));
+    // Both use the same machinery and neither sees the other, also when they look at a thing by its id.
+    let id = issue(&mut mine, "Chỉ ở đây"); mine.settle();
+    assert_eq!(mine.e.store.issue_key(&mine.e.store.issues[&id]), "DAR-1");
+    an.pump(300);
+    assert!(!an.e.store.issues.contains_key(&id) && !mine.e.store.issues.contains_key(&secret));
+    let there = mine.e.http().unwrap().clone();
+    for (h, i) in [(&home, id), (&there, secret)] { assert_eq!(h.get(&format!("issue/{i}")).unwrap_err().status, 404); }
+    // A key of one opens nothing in the other.
+    for (u, h) in [(&url, &home), (&s.url, &there)] { let e = Http::new(u, h.token.clone()).get("bootstrap").unwrap_err(); assert_eq!((e.status, &*e.code), (401, "signed_out")); }
+
+    // A file goes up and comes back by the space's own address, and is nowhere else.
+    let (f, data) = (Id::new(), vec![7u8; 300_000]);
+    there.upload(f, &data, json!({"name": "a.bin", "kind": "file"}).as_object().unwrap().clone(), &io::Progress::default(), "").unwrap();
+    assert_eq!(there.bytes(&format!("api/files/{f}"), 1 << 20, &|_| ()).unwrap(), data);
+    assert_eq!(home.bytes(&format!("api/files/{f}"), 1 << 20, &|_| ()).unwrap_err().status, 404);
+    assert!(there.plain("download/latest.json").is_ok() == home.plain("download/latest.json").is_ok(), "news of a newer app comes from the server, whichever space asks");
+
+    // The invite link leads into the space alone. Whoever is on the server already needs no second password.
+    let t = there.post("invites", &json!({"role": "member"})).unwrap()["token"].as_str().unwrap().to_string();
+    let Some((u, Way::Join(k))) = io::read_link(&format!("{url}/join#{t}")) else { panic!("a link") };
+    assert_eq!((&u, &k), (&url, &t));
+    let v = binh.e.http().unwrap().post("spaces/join", &json!({"id": io::split(&u).1, "token": k})).unwrap();
+    let mut b2 = Me::with(&url, &v);
+    binh.until("word of the list", |m| m.notices.iter().any(|n| matches!(n, Notice::Spaces)));
+    let (room, st) = chat::new_room(&mine.e.store, "Bàn riêng", "", "", None, None); mine.e.step(st); mine.settle();
+    b2.until("the room", |m| m.e.store.rooms.contains_key(&room));
+    let (_, st) = chat::send(&b2.e.store, room, Said { body: "nghe rõ", ..Said::default() }); b2.e.step(st); b2.settle();
+    mine.e.look_in(room); mine.until("the words", |m| chat::messages(&m.e.store, room).iter().any(|m| &*m.body == "nghe rõ"));
+    binh.pump(200); assert!(!binh.e.store.rooms.contains_key(&room));
+
+    // Somebody who was never in the first group has an account in this space alone, and may make others from here.
+    let chi = mine.invite("Chi", "chi", "member"); assert_eq!((chi.e.url(), chi.e.store.issues.len(), chi.e.store.users.len()), (&*url, 1, 3));
+    let h = chi.e.http().unwrap(); assert_eq!(h.get("spaces").unwrap(), json!({"here": io::split(&url).1, "spaces": []}));
+    assert_eq!(Http::new(&s.url, h.token.clone()).get("bootstrap").unwrap_err().status, 401);
+    let v = h.post("spaces", &json!({"name": "Của Chi", "key": "CH", "lang": "vi"})).unwrap(); let own = Me::with(&io::beside(&url, v["id"].as_str().unwrap()), &v); assert_eq!(own.e.store.users.len(), 1);
+
+    // It opens again from disk, by its own address.
+    let d = b2.dir.clone(); b2.e.close(); drop(b2);
+    let mut b2 = Me::open(d); assert_eq!((b2.e.phase, b2.e.url()), (Phase::Ready, &*url)); b2.until("back", |m| m.e.net == Net::Online);
+    // Out of the space: this computer hears it, home stays signed in, and the folder goes.
+    let him = b2.e.store.me.unwrap();
+    mine.e.step(act::Step { ops: vec![raftmates_core::store::op("user.setActive", json!({"id": him, "active": false}))], ..Default::default() }); mine.settle();
+    b2.until("out", |m| m.e.phase == Phase::Out);
+    assert_eq!(binh.e.http().unwrap().post("spaces/open", &json!({"id": io::split(&url).1})).unwrap_err().code, "not_in");
+    b2.e.abandon(); let d = b2.dir.clone(); b2.e.close(); drop(b2); assert!(!d.exists());
+    binh.pump(100); assert_eq!(binh.e.phase, Phase::Ready);
+    // A space that is deleted while I am in it is as good as signed out, and the app hears why.
+    let v = home.post("spaces", &json!({"name": "Tạm", "key": "T", "lang": "vi"})).unwrap();
+    let mut short = Me::with(&io::beside(&s.url, v["id"].as_str().unwrap()), &v);
+    short.e.http().unwrap().post("close", &json!({"name": "Tạm"})).unwrap();
+    short.until("gone", |m| m.e.phase == Phase::Out);
+    assert_eq!(home.post("spaces/open", &json!({"id": v["id"]})).unwrap_err().code, "gone");
+    // Signing out at home ends what was opened from there.
+    an.e.sign_out(); mine.until("ended too", |m| m.e.phase == Phase::Out);
+}

@@ -253,7 +253,7 @@ impl Be {
     pub fn call_layer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let mut l = div().absolute().inset_0();
         let mut any = false;
-        if let Some(d) = self.ringing(cx) { l = l.child(d); any = true; }
+        if let Some(d) = self.ringing(cx).or_else(|| crate::spaces::busy(self, cx).and_then(|o| o.update(cx, |o, cx| o.ringing(cx)))) { l = l.child(d); any = true; }
         if let Some(f) = calls::floating(self) { l = l.child(self.corner(f, cx)); any = true; }
         if any { l = l.child(div()); }
         let pop = self.popped(window, cx);
@@ -268,7 +268,7 @@ impl Be {
         let round = |id: &'static str, i: Icon, bg: u32, words: &'static str, k: &'static str| row().id(id).justify_center().size(px(44.)).rounded_full().bg(rgb(bg)).text_color(white()).cursor_pointer().hover(|s| s.opacity(0.86)).child(ic(i, 20.)).tooltip(tip(words, k));
         Some(row().absolute().top(px(18.)).left_0().right_0().justify_center().child(sheet().w(px(372.)).p(px(16.)).child(row().gap(px(14.))
             .child(div().relative().flex_none().child(div().absolute().inset(px(-5.)).rounded_full().border_2().border_color(rgb(GOOD)).with_animation("ring", Animation::new(std::time::Duration::from_millis(1500)).repeat(), |d, x| d.opacity(1. - x).inset(px(-2. - 9. * x)))).child(avatar(Some(&u), 50.)))
-            .child(col().flex_1().min_w_0().child(line(u.name.to_string()).font_weight(FontWeight::BOLD).text_size(px(15.))).child(div().text_size(px(12.5)).text_color(c.ink2).child(t("is calling you…", "đang gọi cho bạn…"))))
+            .child(col().flex_1().min_w_0().child(line(u.name.to_string()).font_weight(FontWeight::BOLD).text_size(px(15.))).child(div().text_size(px(12.5)).text_color(c.ink2).child(if self.front { t("is calling you…", "đang gọi cho bạn…").to_string() } else { t(format!("is calling you in {}…", self.title()), format!("đang gọi cho bạn ở {}…", self.title())) })))
             .child(round("ring-no", Icon::PHONE_X, RED, t("Not now", "Từ chối"), "Ctrl ⇧ ⌫").on_click(cx.listener(|be, _, _, cx| calls::refuse(be, cx))))
             .child(round("ring-yes", Icon::PHONE_CALL_FILL, 0x2fa36b, t("Answer", "Nghe"), "Ctrl ⇧ ↵").on_click(cx.listener(move |be, _, w, cx| calls::join(be, room, w, cx)))))
             .with_animation("ring-in", anim(SLOW), |d, x| d.opacity(out(x)).mt(px((1. - back(x)) * -26.)))).into_any_element())
@@ -352,7 +352,7 @@ impl Be {
         let b = |id: &'static str, i: Icon, words: &'static str, k: &'static str, on: bool, red: bool| row().id(id).flex_1().justify_center().h(px(30.)).rounded(px(8.)).bg(c.side2).text_color(if red { rgb(0xff8d85).into() } else if on { rgb(GOOD).into() } else { c.side_ink }).cursor_pointer().hover(move |s| s.bg(c.side3)).child(ic(i, 16.)).tooltip(tip(words, k));
         let share = n.share.0.is_some();
         Some(col().flex_none().mx(px(10.)).mt(px(8.)).p(px(8.)).gap(px(7.)).rounded(px(11.)).bg(c.side3.opacity(0.45))
-            .child(row().gap(px(8.)).child(row().id("sp-to").flex_1().min_w_0().gap(px(8.)).cursor_pointer().child(div().text_color(ink).child(ic(Icon::CELL_SIGNAL_FULL, 16.))).child(col().flex_1().min_w_0().line_height(px(16.)).child(line(words).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(ink)).child(line(format!("{title} · {}", long(n.began))).text_size(px(11.5)).text_color(c.side_dim))).when(!hint.is_empty(), |d| d.tooltip(tip(hint, ""))).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Room(room), w, cx))))
+            .child(row().gap(px(8.)).child(row().id("sp-to").flex_1().min_w_0().gap(px(8.)).cursor_pointer().child(div().text_color(ink).child(ic(Icon::CELL_SIGNAL_FULL, 16.))).child(col().flex_1().min_w_0().line_height(px(16.)).child(line(words).text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(ink)).child(line(format!("{title} · {}", long(n.began))).text_size(px(11.5)).text_color(c.side_dim))).when(!hint.is_empty(), |d| d.tooltip(tip(hint, ""))).on_click(cx.listener(move |be, _, w, cx| { crate::spaces::come(be, w, cx); be.go(Route::Room(room), w, cx) })))
                 .child(row().id("sp-out").flex_none().justify_center().size(px(30.)).rounded(px(8.)).text_color(rgb(0xff8d85)).cursor_pointer().hover(move |s| s.bg(rgb(RED)).text_color(white())).child(ic(Icon::PHONE_DISCONNECT_FILL, 17.)).tooltip(tip(t("Leave", "Rời cuộc gọi"), "Ctrl ⇧ E")).on_click(cx.listener(|be, _, _, cx| calls::leave(be, false, cx)))))
             .child(row().gap(px(5.)).child(b("sp-mic", if n.mute { Icon::MICROPHONE_SLASH } else { Icon::MICROPHONE }, if n.mute { t("Turn the microphone on", "Bật mic") } else { t("Turn the microphone off", "Tắt mic") }, "Ctrl ⇧ M", false, n.mute).on_click(cx.listener(|be, _, _, cx| calls::mute(be, cx))))
                 .child(b("sp-ear", if n.deaf { Icon::SPEAKER_SLASH } else { Icon::HEADPHONES }, if n.deaf { t("Listen again", "Bật loa") } else { t("Stop listening", "Tắt loa") }, "Ctrl ⇧ D", false, n.deaf).on_click(cx.listener(|be, _, _, cx| calls::deafen(be, cx))))

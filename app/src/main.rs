@@ -3,7 +3,7 @@
 
 mod app; mod auth;
 mod board; mod calls; mod chat; mod create; mod cues; mod cycles; mod dialogs; mod doc; mod draw; mod emoji; mod field; mod home; mod icons; mod issue; mod issues; mod links;
-mod lists; mod media; mod menu; mod motion; mod projects; mod raft; mod sea; mod settings; mod shell; mod sound; mod splash; mod stage; mod system; mod theme; mod ui; mod view;
+mod lists; mod media; mod menu; mod motion; mod projects; mod raft; mod sea; mod settings; mod shell; mod sound; mod spaces; mod splash; mod stage; mod system; mod theme; mod ui; mod view;
 #[cfg(test)]
 mod tests;
 
@@ -12,7 +12,7 @@ use std::{borrow::Cow, cell::RefCell, sync::atomic::Ordering::Relaxed};
 use raftmates_core::{disk, engine::Engine, lang};
 use gpui::*;
 
-use crate::{app::{Be, Prefs, Shell}, system::trace};
+use crate::{app::{Be, Prefs, Mooring, Shell}, system::trace};
 
 thread_local! { static BE: RefCell<Option<WeakEntity<Be>>> = const { RefCell::new(None) }; }
 /// The app's state, for elements that are drawn without it at hand.
@@ -45,7 +45,12 @@ fn main() {
     theme::SCENE.store(prefs.scene, Relaxed);
     theme::set_calm(prefs.calm);
     trace("settings read");
-    let (engine, news) = Engine::open(dir);
+    spaces::begin(&dir, &prefs);
+    let first = spaces::first(&dir, &prefs);
+    let seat = Mooring { space: if first.is_some() { prefs.space.clone() } else { String::new() }, home: first.is_none(), front: true };
+    let prefs = if first.is_some() { spaces::prefs_of(&dir, &seat.space) } else { prefs };
+    let root = dir.clone();
+    let (engine, news) = Engine::open(first.unwrap_or(dir));
     trace("data read");
     gpui_platform::application().run(move |cx| {
         trace("connected to the screen");
@@ -62,21 +67,19 @@ fn main() {
             trace("window made");
             // Not when a link is waiting to be opened.
             let opening = !prefs.no_splash && !prefs.calm && link.is_empty();
-            let be = cx.new(|cx| Be::new(engine, news, prefs, w, cx));
+            let be = cx.new(|cx| Be::new(engine, news, prefs, seat, w, cx));
             if opening { be.update(cx, |be, _| be.landed = false); }
             set_be(be.downgrade());
-            let b2 = be.clone();
-            w.on_window_should_close(cx, move |w, cx| { b2.update(cx, |be, cx| be.quit(w, cx)); false });
+            w.on_window_should_close(cx, move |w, cx| { if let Some(b) = self::be() { let _ = b.update(cx, |be, cx| be.quit(w, cx)); } false });
             if let Some(rx) = only.links.clone() {
-                let b3 = be.downgrade();
-                w.spawn(cx, async move |cx| { while let Ok(l) = rx.recv().await { let _ = b3.update_in(cx, |be, w, cx| { w.activate_window(); if !l.is_empty() { be.outside(&l, w, cx); } }); } }).detach();
+                w.spawn(cx, async move |cx| { while let Ok(l) = rx.recv().await { let _ = cx.update(|w, cx| { w.activate_window(); if !l.is_empty() && let Some(b) = self::be() { let _ = b.update(cx, |be, cx| be.outside(&l, w, cx)); } }); } }).detach();
             }
             if !link.is_empty() { be.update(cx, |be, cx| be.outside(&link, w, cx)); }
             w.on_next_frame(|_, _| trace("first picture"));
-            cx.new(|cx| { cx.observe_window_appearance(w, |_, w, cx| { theme::set_dark(w.appearance()); cx.refresh_windows(); }).detach(); cx.observe_window_activation(w, |s: &mut Shell, w, cx| { let on = w.is_window_active(); if on { theme::stir(12); } else { gpui::art::rest(); } s.be.update(cx, |be, cx| { if on { be.e.wake(); } chat::front(be, on, w, cx); cx.notify(); }); }).detach(); let splash = opening.then(crate::splash::Splash::new); Shell { be, splash } })
+            cx.new(|cx| { cx.observe_window_appearance(w, |_, w, cx| { theme::set_dark(w.appearance()); cx.refresh_windows(); }).detach(); cx.observe_window_activation(w, |s: &mut Shell, w, cx| { let on = w.is_window_active(); if on { theme::stir(12); } else { gpui::art::rest(); } s.be.update(cx, |be, cx| { chat::front(be, on, w, cx); cx.notify(); }); if on { for b in &s.fleet.l { if let Some(b) = &b.be { b.update(cx, |be, _| be.e.wake()); } } } }).detach(); let splash = opening.then(crate::splash::Splash::new); Shell::new(be, root, splash, w, cx) })
         });
         cx.spawn(async move |cx| if let Err(e) = opened.await { system::all_drivers(); eprintln!("Raftmates: {e:#}"); cx.update(|cx| cx.quit()); }).detach();
-        let _wake = cx.on_system_wake(|cx| { if let Some(b) = be() { let _ = b.update(cx, |be, cx| { be.e.wake(); cx.notify(); }); } });
+        let _wake = cx.on_system_wake(|cx| { spaces::all(cx, |be, cx| { be.e.wake(); cx.notify(); }) });
         _wake.detach();
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);

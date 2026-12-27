@@ -140,7 +140,7 @@ fn fetch(be: &mut Be) {
 /// Tells the others how far I have read: as far as the screen shows, while I look at it.
 pub fn read(be: &mut Be, w: &Window, cx: &mut Context<Be>) {
     let Some(t) = &be.talk else { return };
-    if t.still || !w.is_window_active() || be.dialog.is_some() || t.lines.is_empty() { return; }
+    if t.still || !be.seen(w) || be.dialog.is_some() || t.lines.is_empty() { return; }
     let (room, low) = (t.room, t.low());
     let n = if low >= t.lines.len() && t.log(be).is_some_and(|l| l.end) { be.s().rooms.get(&room).map_or(0, |r| r.n) } else { t.lines[..low.min(t.lines.len())].iter().rev().find_map(|l| match l { Line::Said { m, .. } if m.n > 0 => Some(m.n), _ => None }).unwrap_or(0) };
     if n == 0 { return; }
@@ -182,14 +182,14 @@ pub fn news(be: &mut Be, ch: &[Change], w: &mut Window, cx: &mut Context<Be>) {
         // Only one that was just said, not one that was changed.
         if m.edited_at.is_some() || m.deleted_at.is_some() || !ch.iter().any(|x| x.m == "room" && x.id == m.room_id && x.v.as_ref().is_some_and(|v| v["n"].as_i64() == Some(m.n) && v["last"]["id"].as_str().and_then(Id::parse) == Some(m.id))) || date::now() - m.created_at > 120_000 { continue; }
         let Some(r) = be.s().rooms.get(&m.room_id).cloned() else { continue };
-        let active = w.is_window_active();
+        let active = be.seen(w);
         let looking = active && be.talk.as_ref().is_some_and(|t| t.room == r.id && t.low() + 1 >= t.lines.len());
         if looking || !chat::rings(be.s(), &r, &m) { continue; }
         let s = be.s();
         let who = m.user_id.and_then(|u| s.users.get(&u)).map_or(String::new(), |u| u.name.to_string());
         let (words, place) = (chat::peek(s, &chat::glimpse(&m), false), if r.kind == RoomKind::Dm { who.clone() } else { format!("{who} · {}", chat::title(s, &r)) });
         be.sound(crate::sound::When::Chat);
-        if active { be.toast_open(format!("{place}: {}", text::truncate(&words, 70)), r.id, cx); }
+        if w.is_window_active() { be.toast_open(format!("{place}: {}", text::truncate(&words, 70)), r.id, cx); }
         else if !be.prefs.quiet { be.tell_system(r.id, place, words, w, cx); }
     }
 }

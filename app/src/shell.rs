@@ -6,7 +6,7 @@ use raftmates_core::{act, engine::Net, query, *};
 use gpui::{prelude::*, *};
 use serde_json::json;
 
-use crate::{app::*, icons::Icon, menu::{self, Sign, Spot, icon_item}, raft, theme::*, ui::*, sea};
+use crate::{app::*, icons::Icon, menu::{self, Sign, Spot, head, icon_item}, raft, theme::*, ui::*};
 
 /// Something the window can be moved by.
 pub fn grip(d: Div) -> Stateful<Div> {
@@ -90,7 +90,7 @@ impl Be {
             Route::Docs => self.docs(window, cx).into_any_element(), Route::Page(id) => self.paper(id, window, cx).into_any_element(), Route::Chat => self.chat(window, cx).into_any_element(), Route::Room(id) => self.room(id, window, cx).into_any_element(),
             Route::Issue(id) => self.issue(id, window, cx).into_any_element(), Route::Settings(tab) => self.settings_page(tab, window, cx).into_any_element(),
         };
-        let key = SharedString::from(format!("page-{:?}", self.route));
+        let key = SharedString::from(format!("page-{}-{:?}", self.space, self.route));
         row().items_stretch().size_full().when(!slim, |d| d.child(self.side(window, cx)))
             .child(col().flex_1().min_w_0().h_full().bg(c.bg).children(self.banner(cx)).child(col().flex_1().min_h_0().child(page).with_animation(key, anim(Duration::from_millis(170)), |d, x| d.opacity(0.25 + 0.75 * out(x)))))
     }
@@ -113,6 +113,8 @@ impl Be {
     pub fn page_col(&self, most: f32) -> Div { let wide = self.prefs.wide; col().w_full().when(!wide, |d| d.max_w(px(most)).mx_auto()).px(px(if wide { 32. } else { 26. })) }
     fn side(&mut self, _: &mut Window, cx: &mut Context<Self>) -> Div {
         let c = th();
+        let news = crate::spaces::news(self, cx);
+        let far = if self.calls.now.is_none() { crate::spaces::busy(self, cx).and_then(|o| o.update(cx, |o, cx| { let n = o.title(); o.side_panel_call(cx).map(|d| (n, d)) })) } else { None };
         let (s, me) = (self.s(), self.me());
         let today = date::today();
         let mine = s.issues.values().filter(|i| i.assignee_id == me && i.trashed_at.is_none() && s.kind_of(i).open()).count();
@@ -156,13 +158,13 @@ impl Be {
         let state = if unsent > 0 && self.e.net != Net::Online { plural(unsent, "change waiting", "changes waiting", "thay đổi đang chờ gửi") } else if self.e.net == Net::Online { t("Connected", "Đã kết nối").into() } else { t("Not connected", "Chưa kết nối").into() };
         col().flex_none().w(px(SIDE)).h_full().bg(c.side).text_color(c.side_ink)
             .child(row().flex_none().h(px(BAR)).pl(px(10.)).pr(px(6.)).gap(px(2.))
-                .child(row().id("ws").relative().min_w_0().gap(px(8.)).h(px(34.)).px(px(5.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(c.side2)).child(spot("ws")).child(sea::logo(24.)).child(line(s.ws().map_or("Raftmates".into(), |w| w.name.to_string())).font_weight(FontWeight::BOLD).text_size(px(14.))).child(div().text_color(c.side_dim).child(ic(Icon::CARET_DOWN, 11.))).on_click(cx.listener(|be, _, w, cx| ws_menu(be, w, cx))))
+                .child(row().id("ws").relative().min_w_0().gap(px(8.)).h(px(34.)).px(px(5.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(c.side2)).child(spot("ws")).child(div().relative().flex_none().child(crate::spaces::sign(self.sid(), &self.title(), 24.)).when(news, |d| d.child(div().absolute().top(px(-3.)).right(px(-3.)).size(px(10.)).rounded_full().bg(c.hot).border_2().border_color(c.side)))).child(line(s.ws().map_or("Raftmates".into(), |w| w.name.to_string())).font_weight(FontWeight::BOLD).text_size(px(14.))).child(div().text_color(c.side_dim).child(ic(Icon::CARET_DOWN, 11.))).on_click(cx.listener(|be, _, w, cx| ws_menu(be, w, cx))))
                 .child(grip(div().flex_1().h_full())).child(icon_btn("side-off", Icon::SIDEBAR_SIMPLE, t("Hide the sidebar", "Ẩn thanh bên"), "[").text_color(c.side_dim).hover(move |s| s.bg(c.side2).text_color(c.side_ink)).on_click(cx.listener(|be, _, _, cx| { be.prefs.slim = true; be.save_prefs(); cx.notify(); }))))
             .child(row().flex_none().px(px(10.)).pb(px(10.)).pt(px(2.)).gap(px(7.))
                 .when(self.can(), |d| d.child(btn("new", Look::Main).flex_1().h(px(34.)).child(ic(Icon::PLUS_BOLD, 13.)).child(t("New issue", "Tạo issue")).tooltip(tip(t("New issue", "Tạo issue"), "C")).on_click(cx.listener(|be, _, w, cx| crate::create::open(be, json!({}), w, cx)))))
                 .child(row().id("find").justify_center().h(px(34.)).when(self.can(), |d| d.w(px(36.))).when(!self.can(), |d| d.flex_1()).rounded(px(8.)).bg(c.side2).cursor_pointer().hover(move |s| s.bg(c.side3)).child(ic(Icon::MAGNIFYING_GLASS, 16.)).tooltip(tip(t("Search", "Tìm"), "Ctrl K")).on_click(cx.listener(|be, _, w, cx| menu::palette(be, w, cx)))))
             .child(scroller("side", &self.side_scroll, l))
-            .children(self.side_panel_call(cx))
+            .children(self.side_panel_call(cx)).children(far.map(|(n, d)| d.child(line(t(format!("In {n}"), format!("Ở {n}"))).px(px(3.)).text_size(px(11.5)).text_color(c.side_dim))))
             .child(row().id("me").relative().flex_none().mx(px(10.)).mt(px(6.)).gap(px(9.)).h(px(38.)).px(px(8.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(c.side2)).when(matches!(self.route, Route::Settings(_)), |d| d.bg(c.side3)).child(avatar(user.as_ref(), 24.)).child(line(user.as_ref().map_or(String::new(), |u| u.name.to_string())).flex_1().font_weight(FontWeight::MEDIUM)).child(dot(dot_c, 8.)).tooltip(tip(state, "")).on_click(cx.listener(|be, _, w, cx| be.go(Route::Settings(Tab::Me), w, cx))))
             .child(div().flex_none().h(px(raft::TALL)))
     }
@@ -190,11 +192,11 @@ impl Be {
         for x in &self.toasts {
             let id = x.id;
             let (bg, ink) = if x.bad { (c.bad, if c.dark { c.bg } else { white() }) } else if c.dark { (c.bg3, c.ink) } else { (c.ink, white()) };
-            let (open, at) = (x.open, x.at);
+            let (open, at, far) = (x.open, x.at, x.space.clone());
             l = l.child(row().id(("toast", id)).occlude().max_w(px(430.)).gap(px(10.)).pl(px(14.)).pr(px(8.)).min_h(px(40.)).py(px(7.)).rounded(px(11.)).bg(bg).text_color(ink).shadow_xl().text_size(px(13.))
                 .child(div().min_w_0().child(x.text.clone()))
                 .when(x.undo, |d| d.child(row().id("undo").flex_none().h(px(26.)).px(px(9.)).rounded(px(7.)).bg(ink.opacity(0.14)).cursor_pointer().font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(ink.opacity(0.25))).child(t("Undo", "Hoàn tác")).on_click(cx.listener(|be, _, _, cx| be.undo(cx)))))
-                .when_some(open, |d, i| d.child(row().id("open").flex_none().h(px(26.)).px(px(9.)).rounded(px(7.)).bg(ink.opacity(0.14)).cursor_pointer().font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(ink.opacity(0.25))).child(t("Open", "Mở")).on_click(cx.listener(move |be, _, w, cx| { be.toasts.retain(|x| x.id != id); let r = be.place_of(i); be.go(r, w, cx); if let Some(c) = at { crate::issue::aim(be, c, cx); } }))))
+                .when_some(open, |d, i| d.child(row().id("open").flex_none().h(px(26.)).px(px(9.)).rounded(px(7.)).bg(ink.opacity(0.14)).cursor_pointer().font_weight(FontWeight::SEMIBOLD).hover(move |s| s.bg(ink.opacity(0.25))).child(t("Open", "Mở")).on_click(cx.listener(move |be, _, w, cx| { be.toasts.retain(|x| x.id != id); if let Some(s) = far.clone() { return crate::spaces::open_there(s, i, at, w, cx); } let r = be.place_of(i); be.go(r, w, cx); if let Some(c) = at { crate::issue::aim(be, c, cx); } }))))
                 .child(row().id("x").flex_none().justify_center().size(px(24.)).rounded(px(6.)).cursor_pointer().opacity(0.6).hover(|s| s.opacity(1.)).child(ic(Icon::X, 12.)).on_click(cx.listener(move |be, _, _, cx| { be.toasts.retain(|x| x.id != id); cx.notify(); })))
                 .with_animation(("toast-in", id), anim(SLOW), |d, x| d.opacity(out(x)).mb(px((back(x) - 1.) * 18.))));
         }
@@ -203,12 +205,18 @@ impl Be {
 }
 use std::time::Duration;
 fn ws_menu(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
-    menu::open(be, Spot::Named("ws".into()), None, std::rc::Rc::new(|be, _| {
+    let spaces = crate::spaces::items(be, cx);
+    menu::open(be, Spot::Named("ws".into()), None, std::rc::Rc::new(move |be, _| {
         let go = |i: Icon, l: &str, r: Route| icon_item(i, l, move |be, w, cx| be.go(r.clone(), w, cx));
-        let mut v = vec![go(Icon::GEAR_SIX, t("Settings", "Cài đặt"), Route::Settings(Tab::Me)).key("G S")];
+        let mut v = spaces.clone();
+        v.push(go(Icon::GEAR_SIX, t("Settings", "Cài đặt"), Route::Settings(Tab::Me)).key("G S"));
         if be.admin() { v.push(go(Icon::USER_PLUS, t("Invite someone", "Mời bạn bè"), Route::Settings(Tab::People))); }
         v.push(go(Icon::TRASH, t("Trash", "Thùng rác"), Route::Trash).key("G T"));
         v.push(icon_item(Icon::KEYBOARD, t("Keyboard shortcuts", "Phím tắt"), |be, _, cx| be.show(crate::dialogs::Dialog::Keys, cx)).key("?"));
+        v.push(head(""));
+        v.extend(crate::spaces::makers());
+        if be.e.phase == raftmates_core::engine::Phase::Ready && !be.home && be.space != raftmates_core::io::MAIN { v.push(icon_item(Icon::SIGN_OUT, t("Leave this space", "Rời không gian này"), crate::spaces::leave)); }
+        v.push(head(""));
         v.push(icon_item(Icon::SIGN_OUT, t("Sign out", "Đăng xuất"), crate::settings::sign_out));
         v
     }), w, cx);
