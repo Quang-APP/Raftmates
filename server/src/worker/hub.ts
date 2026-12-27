@@ -12,7 +12,7 @@ import { type Ctx, type Event, daily, indexPages, runOps, seed, setSearch } from
 import { bare, brought, cap, follow, publicUrl, unfurl, type Preview } from "./unfurl";
 import { github } from "./github";
 import { discordText, validDiscord } from "./discord";
-import { type Agent, Pace, mcp } from "./mcp";
+import { type Agent, Pace, act, mcp } from "./mcp";
 import { SNAPSHOT_MODELS, readSnapshot } from "./snapshot";
 import * as spaces from "./spaces";
 import { MAIN, type From, type Glance, type Let, type Persona } from "./spaces";
@@ -29,7 +29,7 @@ interface Me { user: User; sid: string }
 interface Used { read: number; written: number; requests: number; passed: number }
 /** Another object of this class, asked from afar. */
 type Later<T> = T extends (...a: infer A) => infer R ? (...a: A) => Promise<Awaited<R>> : never;
-export type Far = { [K in "tally" | "enroll" | "strike" | "glance" | "begin" | "arrive" | "welcome" | "left" | "usageHere" | "usageAll" | "keyUsed"]: Later<Hub[K]> };
+export type Far = { [K in "tally" | "enroll" | "strike" | "glance" | "begin" | "arrive" | "welcome" | "left" | "act" | "usageHere" | "usageAll" | "keyUsed"]: Later<Hub[K]> };
 
 /**
  * A whole group lives in one such object: accounts, issues, live connections. Because one thread handles every
@@ -1024,6 +1024,12 @@ export class Hub extends DurableObject<Env> {
   arrive(uid: string, f: From, password: string | null): Promise<Let> { return spaces.arrive(this, uid, f, password); }
   welcome(token: string, p: Persona, uid: string | null, f: From): Promise<Let> { return spaces.welcome(this, token, p, uid, f); }
   left(uid: string, home: string, homeUid: string, w: { sid?: string; keep: string | null; cred: { salt: string; hash: string } | null }): void { spaces.left(this, uid, home, homeUid, w); }
+  /** What an agent does here for somebody whose key is at home. */
+  async act(uid: string, a: Omit<Agent, "user">, host: string, tool: string, args: object): ReturnType<typeof act> {
+    if (!this.made || this.closing) return { isError: true, content: [{ type: "text", text: "This space is no longer there" }] };
+    this.db.usage.requests++;
+    try { return await act(this, uid, a, host, tool, args); } finally { this.flushUsage(); }
+  }
   usageHere(): Used { return this.made ? this.usageToday() : { read: 0, written: 0, requests: 0, passed: 0 }; }
   /** Today's use of all groups together, since they share one free allowance. */
   async usageAll(): Promise<Used> {

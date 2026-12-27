@@ -168,7 +168,7 @@ impl Be {
             .child(row().gap(px(8.)).child(btn("face", Look::Plain).child(ic(Icon::IMAGE, 14.)).child(if busy == Some("face") { t("Sending…", "Đang gửi…") } else { t("Choose a picture", "Chọn ảnh") }).on_click(cx.listener(|be, _, w, cx| if be.settings.busy.is_none() { face(be, w, cx) }))).when(u.avatar_id.is_some(), |d| d.child(btn("no-face", Look::Quiet).child(t("Remove", "Bỏ ảnh")).on_click(cx.listener(|be, _, w, cx| me_set(be, json!({"avatarId": null}), w, cx))))))
             .child(colors)));
         // The account is at home; here is only how the people of this space see me.
-        if !self.home { return div().child(me).child(part(t("Your account", "Tài khoản"), t("One password opens all your spaces. It is kept in the first one, together with the list of your computers.", "Một mật khẩu dùng chung cho mọi không gian. Mật khẩu và danh sách máy đang đăng nhập nằm ở không gian đầu tiên."), Some(btn("home-me", Look::Plain).child(t("Open it there", "Mở ở đó")).on_click(cx.listener(|_, _, w, cx| crate::spaces::home_me(w, cx))).into_any_element()))); }
+        if !self.home { return div().child(me).child(part(t("Your account", "Tài khoản"), t("One password opens all your spaces. It is kept in the first one, together with the list of your computers.", "Một mật khẩu dùng chung cho mọi không gian. Mật khẩu và danh sách máy đang đăng nhập nằm ở không gian đầu tiên."), Some(btn("home-me", Look::Plain).child(t("Open it there", "Mở ở đó")).on_click(cx.listener(|_, _, w, cx| crate::spaces::home_to(Tab::Me, w, cx))).into_any_element()))); }
         let pw = part(t("Password", "Mật khẩu"), t("Changing it signs out your other computers.", "Đổi mật khẩu sẽ đăng xuất các máy khác của bạn."), None).child(row().items_start().gap(px(12.)).children(self.labelled("now", t("Current password", "Mật khẩu hiện tại"), String::new(), window, cx)).children(self.labelled("next", t("New password", "Mật khẩu mới"), t(format!("At least {MIN_PASSWORD} characters. Four random words work well."), format!("Ít nhất {MIN_PASSWORD} ký tự. Ghép bốn từ bất kỳ là vừa dễ nhớ vừa chắc.")), window, cx)))
             .children(self.oops()).child(row().child(btn("pw", Look::Plain).when(busy == Some("password"), |d| d.opacity(0.5)).child(t("Change the password", "Đổi mật khẩu")).on_click(cx.listener(|be, _, w, cx| password(be, w, cx)))));
         let now = date::now();
@@ -346,22 +346,30 @@ impl Be {
                 .when(discord, |d| d.child(btn("d-test", Look::Plain).child(t("Send a test", "Gửi thử")).on_click(cx.listener(|be, _, w, cx| be.ask(w, cx, |h| h.post("integrations/test", &json!({})), |be, r, _, cx| match r { Ok(v) if v["ok"] == json!(true) => be.say(t("Sent. Look at the channel.", "Đã gửi. Bạn xem kênh Discord nhé."), cx), Ok(_) => be.bad(t("Discord did not accept it. Is the webhook still there?", "Discord không nhận. Webhook còn đó không?"), cx), Err(e) => be.bad(e.text(), cx) })))).child(btn("d-off", Look::Quiet).child(t("Turn off", "Tắt")).on_click(cx.listener(move |be, _, w, cx| { if let Some(f) = be.settings.fields.get("discord").cloned() { f.update(cx, |f, cx| f.set("", cx)); } off(be, w, cx); }))))))
             .child(g)
     }
+    fn agents_home(&self, cx: &mut Context<Self>) -> Div {
+        part("AI agent", t("One key works in all your spaces, this one too. In each, the agent may do what you may do there. Keys are made and deleted in your first space.", "Một khóa dùng được cho mọi không gian của bạn, cả ở đây. Ở mỗi nơi, agent có quyền đúng như bạn ở đó. Khóa được tạo và xóa ở không gian đầu tiên."), Some(btn("ag-home", Look::Main).child(t("Open the keys", "Mở chỗ tạo khóa")).on_click(cx.listener(|_, _, w, cx| crate::spaces::home_to(Tab::Agents, w, cx))).into_any_element()))
+    }
     fn set_agents(&self, cx: &mut Context<Self>) -> Div {
         let c = th();
+        let many = crate::spaces::many(cx);
+        // Keys are made in one place, and each works in all spaces.
+        let old = self.settings.agents.as_ref().is_some_and(|l| !l.is_empty());
+        if !self.home && !old { return div().child(self.agents_home(cx)); }
         let url = format!("{}/mcp", io::split(self.e.url()).0);
         let make = btn("ag-new", Look::Main).child(ic(Icon::PLUS_BOLD, 12.)).child(t("New key", "Tạo khóa")).on_click(cx.listener(|be, _, w, cx| new_agent(be, w, cx)));
-        let mut d = div().child(part("AI agent", t("Claude Code, Codex, Cursor and others can read, create and change issues, labels, projects and cycles for you. They connect over MCP with a key you make here.", "Claude Code, Codex, Cursor… có thể đọc, tạo, sửa issue, nhãn, project và cycle thay bạn. Chúng kết nối qua MCP bằng khóa bạn tạo ở đây."), Some(make.into_any_element())).children(self.settings.fresh.as_ref().map(|(name, key)| {
+        let mut d = div();
+        if !self.home { d = d.child(self.agents_home(cx)); } else { d = d.child(part("AI agent", t("Claude Code, Codex, Cursor and others can read, create and change issues, labels, projects and cycles for you. They connect over MCP with a key you make here.", "Claude Code, Codex, Cursor… có thể đọc, tạo, sửa issue, nhãn, project và cycle thay bạn. Chúng kết nối qua MCP bằng khóa bạn tạo ở đây."), Some(make.into_any_element())).when(many, |d| d.child(div().text_color(c.ink2).child(t("One key is enough for all your spaces. In each, the agent may do what you may do there.", "Một khóa dùng được cho mọi không gian của bạn. Ở mỗi nơi, agent có quyền đúng như bạn ở đó.")))).children(self.settings.fresh.as_ref().map(|(name, key)| {
             let cmd = claude_code(&url, key);
             let row_of = |k: &'static str, l: &'static str, v: String, cx: &mut Context<Self>| { let v2 = v.clone(); row().gap(px(10.)).child(div().flex_none().w(px(96.)).text_color(c.ink2).child(l)).child(line(v).flex_1().px(px(10.)).py(px(5.)).rounded(px(7.)).bg(c.bg2).font_family(MONO).text_size(px(12.))).child(icon_btn(k, Icon::COPY, t("Copy", "Chép"), "").on_click(cx.listener(move |be, _, _, cx| be.copy(v2.clone(), t("Copied", "Đã chép"), cx)))) };
             col().p(px(16.)).gap(px(10.)).rounded(px(12.)).border_1().border_color(c.water).child(div().font_weight(FontWeight::SEMIBOLD).child(t(format!("The key for {name} is ready"), format!("Khóa cho {name} đã sẵn sàng")))).child(div().text_color(c.ink2).child(t("It is shown only now. Whoever has it can act as you here, so don't send it to anyone.", "Khóa chỉ hiện lần này. Ai có nó đều làm được việc thay bạn ở đây, nên đừng gửi cho ai.")))
                 .child(row_of("ag-cmd", "Claude Code", cmd, cx)).child(row_of("ag-url", t("Address", "Địa chỉ"), url.clone(), cx)).child(row_of("ag-key", "Header", format!("Authorization: Bearer {key}"), cx))
                 .child(div().text_size(px(12.5)).text_color(c.ink3).child(t("For Claude Code, run the first line in a terminal. Other apps ask for the address and the header.", "Với Claude Code, chạy dòng đầu trong terminal. App khác sẽ hỏi địa chỉ và header.")))
-        })).children(self.oops()));
+        })).children(self.oops())); }
         let now = date::now();
         d = match &self.settings.agents {
             None => d.when(self.settings.error.is_none(), |d| d.child(self.wait())),
             Some(l) if l.is_empty() => d.child(div().pb(px(30.)).text_color(c.ink3).child(t("No keys yet.", "Chưa có khóa nào."))),
-            Some(l) => d.child(part(t("Your keys", "Khóa của bạn"), "", None).child(sheet_of().children(l.iter().enumerate().map(|(n, x)| {
+            Some(l) => d.child(part(if self.home { t("Your keys", "Khóa của bạn") } else { t("Keys for this space alone", "Khóa chỉ dùng ở không gian này") }, if self.home { "" } else { t("Made with version 1.8.0. They keep working here.", "Tạo từ bản 1.8.0, vẫn dùng được ở đây.") }, None).child(sheet_of().children(l.iter().enumerate().map(|(n, x)| {
                 let (id, name) = (x["id"].as_str().unwrap_or("").to_string(), x["name"].as_str().unwrap_or("").to_string());
                 let used = x["usedAt"].as_i64().map_or_else(|| t("Not used yet", "Chưa dùng").to_string(), |at| { let a = date::ago(at, now); t(format!("Used {a}"), format!("Dùng {a}")) });
                 cut(n).child(div().text_color(c.ink3).child(ic(Icon::ROBOT, 19.))).child(pair(name.clone(), if x["read"] == json!(true) { format!("{} · {used}", t("Only reads", "Chỉ đọc")) } else { used }))

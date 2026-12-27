@@ -1,5 +1,5 @@
 import type { FileMeta, Role, User } from "../shared/model";
-import { PALETTE, RANK, newId } from "../shared/model";
+import { PALETTE, RANK, fold, newId } from "../shared/model";
 import { enter } from "./chat";
 import type { Hub } from "./hub";
 import { seed } from "./ops";
@@ -106,6 +106,40 @@ export async function followed(h: Hub, userId: string, what: { cred?: boolean; l
   if (what.lock) h.db.run(`UPDATE tie SET locked=1 WHERE userId=?`, userId);
   const c = what.cred ? h.db.one<{ salt: string; hash: string }>(`SELECT salt,hash FROM cred WHERE userId=?`, userId) ?? null : null;
   await Promise.all(l.map((t) => h.other(t.space).left(t.uid, h.space, userId, { sid: what.sid, keep: what.keep ?? null, cred: t.locked || what.lock ? null : c }).catch(() => {})));
+}
+
+// ==== at home: where an agent of this person may go =====================================================================
+/** The other spaces a key reaches: those its person is in, as whom. Not the locked ones, since those wait for the old password. */
+export const reach = (h: Hub, userId: string) => ties(h, userId).filter((t) => !t.locked).map((t) => ({ space: t.space, uid: t.uid }));
+export const spacesOf = async (h: Hub, userId: string) => (await Promise.all(reach(h, userId).map(async (t) => ({ ...t, ...(await h.other(t.space).glance(t.uid)) })))).filter((x) => x.state === "in");
+/** Which other space a call is meant for: the one that is named, or that its links and references name. Null for this one. */
+export async function whereTo(h: Hub, userId: string, host: string, named: string | undefined, refs: unknown[]): Promise<{ space: string; uid: string } | null> {
+  const ws = h.db.get("workspace", "ws")!, all = reach(h, userId), low = (s: string) => fold(s.trim()), to = (space: string) => (space === h.space ? null : all.find((t) => t.space === space));
+  if (named?.trim()) {
+    const w = named.trim(), id = SPACE_RE.test(w) ? to(w) : undefined;
+    if (id !== undefined) return id;
+    const l = [{ space: h.space, uid: "", name: ws.name, key: ws.key }, ...(await spacesOf(h, userId))], one = [l.filter((x) => low(x.name) === low(w)), l.filter((x) => x.key === w.toUpperCase())].find((x) => x.length);
+    if (one?.length === 1) return one[0].space === h.space ? null : { space: one[0].space, uid: one[0].uid };
+    throw new Err(400, "unknown", `${one ? "More than one" : "No"} space is called ${JSON.stringify(w)}. There is: ${l.map((x) => `${JSON.stringify(x.name)} (${x.key}${one ? ", id " + x.space : ""})`).join(", ")}`);
+  }
+  const found = new Map<string, { space: string; uid: string } | null>();
+  let near: Awaited<ReturnType<typeof spacesOf>> | undefined;
+  for (const r of refs) {
+    if (typeof r !== "string") continue;
+    const link = r.trim().match(/^(https?:\/\/[^/]+)\/(?:s\/([0-9a-z]{16})\/)?(?:issue|page|chat)\//), key = r.trim().match(/^([a-z][a-z0-9]{0,5})-\d{1,7}$/i)?.[1].toUpperCase();
+    if (link && link[1] === host) {
+      const s = link[2] ?? MAIN, t = to(s);
+      if (t === undefined) throw new Err(404, "gone", "That link leads to a space this person is not in");
+      found.set(s, t);
+    } else if (key === ws.key) found.set(h.space, null);
+    else if (key) {
+      const l = (near ??= await spacesOf(h, userId)).filter((x) => x.key === key);
+      if (l.length > 1) throw new Err(400, "unknown", `More than one space uses the code ${key}. Say which with space: ${l.map((x) => `${JSON.stringify(x.name)} (id ${x.space})`).join(", ")}`);
+      if (l.length) found.set(l[0].space, { space: l[0].space, uid: l[0].uid });
+    }
+  }
+  if (found.size > 1) throw new Err(400, "invalid", "These belong to different spaces. Do one space at a time");
+  return [...found.values()][0] ?? null;
 }
 
 // ==== in the space: what a home asks for its person ===================================================================

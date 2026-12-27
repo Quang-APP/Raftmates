@@ -59,7 +59,7 @@ Cả hai tải được từ trang của nhóm sau khi deploy. Trên máy bạn 
 
 Bấm vào tên nhóm ở góc trên bên trái, chọn **Tạo không gian mới**, đặt tên là xong. Không cần deploy thêm gì.
 
-- Mỗi không gian là một nhóm tách hẳn: issue, project, tài liệu, canvas, chat, cuộc gọi, file, nhãn, thành viên, link mời, khóa AI agent và bản sao lưu đều riêng. Lúc mới tạo chỉ có mình bạn. Người ở nhóm khác không thấy nó, kể cả tên.
+- Mỗi không gian là một nhóm tách hẳn: issue, project, tài liệu, canvas, chat, cuộc gọi, file, nhãn, thành viên, link mời và bản sao lưu đều riêng. Lúc mới tạo chỉ có mình bạn. Người ở nhóm khác không thấy nó, kể cả tên.
 - Mời người: đang ở trong không gian đó thì vào **Cài đặt > Mọi người > Mời bạn bè** rồi gửi link. Ai đã có tài khoản ở nhóm đầu chỉ cần mở link và bấm **Vào**. Ai chưa có thì tạo tài khoản như thường, và chỉ thấy đúng không gian đó.
 - Chuyển qua lại: menu ở tên nhóm, hoặc `Alt 1`, `Alt 2`… Tin mới ở không gian khác vẫn báo, kèm tên không gian. Đang gọi mà chuyển đi thì cuộc gọi vẫn giữ.
 - Đăng nhập ở máy khác thì các không gian của bạn tự hiện ra. Mật khẩu là một, đổi ở nhóm đầu.
@@ -171,7 +171,8 @@ Máy chủ có sẵn MCP ở địa chỉ `https://<địa chỉ nhóm>/mcp`, n�
 
 1. Trong app vào **Cài đặt > AI agent > Tạo khóa**.
 2. Chép dòng lệnh cho Claude Code, chạy một lần trong terminal. App khác thì điền địa chỉ và header hiện ở đó.
-3. Nhờ agent: "Tạo issue cho lỗi này trên Raftmates", "Tuần này project nào đang trễ?"…
+3. Có nhiều không gian thì vẫn chỉ cần một khóa, tạo ở nhóm đầu. Nói tên không gian với agent, ví dụ "tạo issue này ở Dự án riêng", hoặc đưa mã hay link issue là nó tự tìm đúng chỗ. Không nói gì thì agent làm ở nhóm đầu. Ở mỗi không gian agent có quyền đúng như bạn ở đó; không gian bạn không tham gia thì nó không thấy. Khóa đã tạo từ trước dùng được luôn, chỉ cần mở lại agent. Khóa tạo bên trong một không gian ở bản 1.8.0 thì vẫn chỉ dùng ở đó.
+4. Nhờ agent: "Tạo issue cho lỗi này trên Raftmates", "Tuần này project nào đang trễ?"…
 
 Agent làm được:
 

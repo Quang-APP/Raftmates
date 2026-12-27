@@ -192,8 +192,8 @@ fn here(s: &Entity<Shell>, i: usize, w: &mut Window, cx: &mut App) -> Entity<Be>
 pub fn home(w: &mut Window, cx: &mut App) { w.defer(cx, |w, cx| at_home(w, cx, |_, _, _| ())); }
 /// Goes home and does something there.
 pub fn at_home(w: &mut Window, cx: &mut App, f: impl FnOnce(&mut Be, &mut Window, &mut Context<Be>)) { if let Some(b) = shell().map(|s| s.read(cx).fleet.l[0].id.clone()).and_then(|id| switch(&id, w, cx)) { b.update(cx, |b, cx| f(b, w, cx)); } }
-/// To my account.
-pub fn home_me(w: &mut Window, cx: &mut Context<Be>) { w.defer(cx, |w, cx| at_home(w, cx, |b, w, cx| b.go(Route::Settings(Tab::Me), w, cx))); }
+/// To what there is only one of: my account, and the keys for agents.
+pub fn home_to(tab: Tab, w: &mut Window, cx: &mut Context<Be>) { w.defer(cx, move |w, cx| at_home(w, cx, |b, w, cx| b.go(Route::Settings(tab), w, cx))); }
 /// To the first, second, … in the list.
 pub fn nth(n: usize, w: &mut Window, cx: &mut Context<Be>) -> bool { if !many(cx) { return false; } let Some(id) = shell().and_then(|s| s.read(cx).fleet.l.get(n).map(|b| b.id.clone())) else { return false }; w.defer(cx, move |w, cx| { switch(&id, w, cx); }); true }
 /// To what a small message from another space is about.

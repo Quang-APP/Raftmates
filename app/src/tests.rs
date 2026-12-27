@@ -1380,6 +1380,19 @@ fn spaces_stand_side_by_side() {
 fn be_title(be: &Entity<Be>, cx: &mut VisualTestContext, i: Id, s: &str) { let s = s.to_string(); be.update_in(cx, |be, w, cx| be.act(act::set("issue", i, json!({"title": s})), w, cx)); cx.run_until_parked(); }
 
 #[test]
+fn keys_for_agents_are_made_in_one_place() {
+    let (home, a, _, mut cx) = fleet(98);
+    // Behind and in front, with keys from before and without.
+    for l in [vec![], vec![json!({"id": "x", "name": "Máy", "read": false, "usedAt": null})]] {
+        cx = switch(cx, A); cx = go(&a, cx, Route::Home); cx = go(&a, cx, Route::Settings(Tab::Agents));
+        a.update_in(cx, |be, _, cx| { be.settings.agents = Some(l.clone()); cx.notify(); }); cx = rest(cx);
+        a.update_in(cx, |_, w, cx| crate::spaces::home_to(Tab::Agents, w, cx)); cx = rest(cx);
+        assert!(front(cx) == home && see(&home, cx, |b| b.route == Route::Settings(Tab::Agents)));
+        home.update_in(cx, |be, _, cx| { be.settings.agents = Some(l.clone()); cx.notify(); }); cx = rest(cx);
+    }
+    let _ = cx;
+}
+#[test]
 fn settings_are_shared_and_habits_are_not() {
     let (home, a, _, mut cx) = fleet(92);
     cx = switch(cx, A);
