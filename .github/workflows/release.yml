@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: raftmates-release-${{ github.ref }}
   cancel-in-progress: true
@@ -18,7 +19,7 @@ env:
 jobs:
   verify:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Install build dependencies
@@ -27,17 +28,32 @@ jobs:
           sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1 libfontconfig1-dev libfreetype-dev
           rustup update stable
           rustup default stable
-      - name: Native UI and workspace tests
-        working-directory: app
-        run: cargo test --workspace --locked --profile fast -j 2 -- --test-threads=1
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Server and update tests
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Install server dependencies before Rust integration tests
         working-directory: server
-        run: |
-          npm ci --no-audit --no-fund
-          npm test
+        timeout-minutes: 8
+        run: npm ci --no-audit --no-fund
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            app/target/fast
+          key: native-${{ runner.os }}-${{ hashFiles('app/Cargo.lock', 'app/**/Cargo.toml') }}-${{ github.sha }}
+          restore-keys: native-${{ runner.os }}-${{ hashFiles('app/Cargo.lock', 'app/**/Cargo.toml') }}-
+      - name: Native UI and workspace tests
+        timeout-minutes: 30
+        working-directory: app
+        run: cargo test --workspace --locked --profile fast -j 2 -- --test-threads=1
+      - name: Server and update tests
+        timeout-minutes: 8
+        working-directory: server
+        run: npm test
 
   package:
     strategy:
@@ -48,17 +64,63 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Recover the two successful 1.8.2 installers from the timed-out verification run.
+      # Any production or packaging change makes this fall back to a fresh build.
+      - name: Check source identity for installer reuse
+        id: reuse
+        shell: bash
+        run: |
+          base=f894f200ed674e1e5957e3a8ea0764bd8e5b8871
+          if git cat-file -e "$base^{commit}" &&
+             git diff --quiet "$base" "$GITHUB_SHA" -- . ':(exclude).github/workflows/release.yml' ':(exclude)server/tests/serve.mjs'; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1 libfontconfig1-dev libfreetype-dev
-          rustup update stable
-          rustup default stable
-          if [ "${{ matrix.platform }}" = windows ]; then
-            sudo apt-get install -y mingw-w64 nsis
-            rustup target add x86_64-pc-windows-gnu
+          if [ "${{ steps.reuse.outputs.enabled }}" != true ]; then
+            rustup update stable
+            rustup default stable
+            if [ "${{ matrix.platform }}" = windows ]; then
+              sudo apt-get install -y mingw-w64 nsis
+              rustup target add x86_64-pc-windows-gnu
+            fi
           fi
+      - name: Recover verified 1.8.2 installer
+        if: steps.reuse.outputs.enabled == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.platform }}" in
+            linux)
+              id=18113381173
+              sha=7c0186711e685a12bbf29911a356915df32179f9a3478b5227b9c0f5e90939c7
+              asset=raftmates-linux-x86_64.tar.gz
+              ;;
+            windows)
+              id=18113267064
+              sha=b38580590b1f8264ef01ba0f8c3cc4b0400a7941d7152e9f781445a2ff4d3b2f
+              asset=Raftmates-Setup.exe
+              ;;
+          esac
+          archive=$(mktemp)
+          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$archive"
+          printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
+          entry=$(unzip -Z1 "$archive")
+          test "${entry##*/}" = "$asset"
+          mkdir -p server/site/download
+          unzip -p "$archive" "$entry" > "server/site/download/$asset"
+          test -s "server/site/download/$asset"
+          rm "$archive"
       - name: Build the existing installer format
+        if: steps.reuse.outputs.enabled != 'true'
         run: bash app/tools/release.sh "${{ matrix.platform }}"
       - name: Verify Linux archive
         if: matrix.platform == 'linux'
