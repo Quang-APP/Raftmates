@@ -24,7 +24,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1
+          sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1 libfontconfig1-dev libfreetype-dev
           rustup update stable
           rustup default stable
       - name: Native UI and workspace tests
@@ -51,7 +51,7 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1
+          sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1 libfontconfig1-dev libfreetype-dev
           rustup update stable
           rustup default stable
           if [ "${{ matrix.platform }}" = windows ]; then
@@ -142,7 +142,9 @@ jobs:
           # Exercise the actual update command in a disposable clone, without GitHub or Cloudflare changes.
           tmp=$(mktemp -d)
           git clone --no-local --quiet . "$tmp/previous"
-          git -C "$tmp/previous" checkout --quiet "$GITHUB_SHA^"
+          previous="$GITHUB_SHA^"
+          while test "$(git show "$previous:app/Cargo.toml" | sed -n 's/^version = "\(.*\)"/\1/p' | head -1)" = "$version"; do previous="$previous^"; done
+          git -C "$tmp/previous" checkout --quiet "$previous"
           git -C "$tmp/previous" switch -C main
           mkdir -p "$tmp/home/Downloads"
           cp "$bundle" "$tmp/home/Downloads/"
