@@ -1,0 +1,175 @@
+name: Verify and package Raftmates
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: raftmates-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1
+          rustup update stable
+          rustup default stable
+      - name: Native UI and workspace tests
+        working-directory: app
+        run: cargo test --workspace --locked --profile fast -j 2 -- --test-threads=1
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Server and update tests
+        working-directory: server
+        run: |
+          npm ci --no-audit --no-fund
+          npm test
+
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        platform: [linux, windows]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1
+          rustup update stable
+          rustup default stable
+          if [ "${{ matrix.platform }}" = windows ]; then
+            sudo apt-get install -y mingw-w64 nsis
+            rustup target add x86_64-pc-windows-gnu
+          fi
+      - name: Build the existing installer format
+        run: bash app/tools/release.sh "${{ matrix.platform }}"
+      - name: Verify Linux archive
+        if: matrix.platform == 'linux'
+        run: |
+          f=server/site/download/raftmates-linux-x86_64.tar.gz
+          gzip -t "$f"
+          tar -tzf "$f"
+          tmp=$(mktemp -d)
+          tar -xzf "$f" -C "$tmp"
+          test -x "$tmp/raftmates/raftmates"
+          cmp "$tmp/raftmates/raftmates" "$tmp/be/be"
+          test -f "$tmp/raftmates/install.sh"
+          test -f "$tmp/raftmates/raftmates.desktop"
+          test -f "$tmp/raftmates/licenses.txt"
+          file "$tmp/raftmates/raftmates"
+          ldd "$tmp/raftmates/raftmates" | tee "$tmp/deps"
+          ! grep -q "not found" "$tmp/deps"
+      - name: Verify Windows installer
+        if: matrix.platform == 'windows'
+        run: |
+          file server/site/download/Raftmates-Setup.exe | tee /tmp/installer-type
+          grep -q 'PE32' /tmp/installer-type
+          test "$(head -c 2 server/site/download/Raftmates-Setup.exe)" = MZ
+      - uses: actions/upload-artifact@v4
+        with:
+          name: raftmates-${{ matrix.platform }}
+          path: |
+            server/site/download/raftmates-linux-x86_64.tar.gz
+            server/site/download/Raftmates-Setup.exe
+          if-no-files-found: error
+
+  release:
+    needs: [verify, package]
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: raftmates-*
+          merge-multiple: true
+          path: release
+      - name: Assemble and verify update bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          export VERSION="$version"
+          python3 - <<'PY'
+          import json, os, pathlib
+          root = pathlib.Path("release")
+          update = {"version": os.environ["VERSION"]}
+          for platform, file in (("windows", "Raftmates-Setup.exe"), ("linux", "raftmates-linux-x86_64.tar.gz")):
+              size = (root / file).stat().st_size
+              assert 0 < size < 25 * 1024 * 1024, (file, size)
+              update[platform] = {"file": file, "size": size}
+          (root / "latest.json").write_text(json.dumps(update, indent=2) + "\n")
+          PY
+          git config user.name "Raftmates release"
+          git config user.email "raftmates@example.invalid"
+          # Checkout points to the exact tested source; the installer commit is separate and is never pushed.
+          git update-ref refs/heads/main "$GITHUB_SHA"
+          tree=$(for f in Raftmates-Setup.exe latest.json raftmates-linux-x86_64.tar.gz; do
+            printf '100644 blob %s\t%s\n' "$(git hash-object -w "release/$f")" "$f"
+          done | git mktree)
+          installer=$(git commit-tree "$tree" -m "Raftmates $version installers")
+          git update-ref "refs/installers/$version" "$installer"
+          bundle="$PWD/release/raftmates-$version.bundle"
+          git bundle create "$bundle" refs/heads/main "refs/installers/$version"
+          git bundle verify "$bundle"
+          git bundle list-heads "$bundle" | grep -F "$GITHUB_SHA refs/heads/main"
+          git bundle list-heads "$bundle" | grep -F "$installer refs/installers/$version"
+          # Exercise the actual update command in a disposable clone, without GitHub or Cloudflare changes.
+          tmp=$(mktemp -d)
+          git clone --no-local --quiet . "$tmp/previous"
+          git -C "$tmp/previous" checkout --quiet "$GITHUB_SHA^"
+          git -C "$tmp/previous" switch -C main
+          mkdir -p "$tmp/home/Downloads"
+          cp "$bundle" "$tmp/home/Downloads/"
+          HOME="$tmp/home" python3 - "$tmp/previous" "$tmp/home/Downloads/raftmates-$version.bundle" <<'PY'
+          import subprocess, sys
+          # Keep stdin open so the updater's non-interactive readline does not receive EOF prematurely.
+          p = subprocess.Popen(["bash", "up.sh", sys.argv[2], "--yes", "--no-github", "--no-deploy"], cwd=sys.argv[1], stdin=subprocess.PIPE)
+          assert p.wait(timeout=180) == 0, "up.sh failed"
+          PY
+          test "$(git -C "$tmp/previous" rev-parse HEAD)" = "$GITHUB_SHA"
+          for f in Raftmates-Setup.exe latest.json raftmates-linux-x86_64.tar.gz; do
+            cmp "release/$f" "$tmp/previous/server/site/download/$f"
+          done
+          (cd release && sha256sum Raftmates-Setup.exe latest.json raftmates-linux-x86_64.tar.gz "raftmates-$version.bundle" > SHA256SUMS)
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-update-bundle
+          path: release/
+          if-no-files-found: error
+      - name: Publish verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "Version v$VERSION already exists. Increase the application version for a new release."
+            exit 0
+          fi
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Raftmates $VERSION" --notes "Verified source and Windows/Linux installers. Download raftmates-$VERSION.bundle, put it in Downloads and run up.sh (Linux) or up.cmd (Windows)." release/*

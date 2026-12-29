@@ -173,6 +173,9 @@ enum Line_ { Head(String), Cells(Vec<Cell_>) }
 pub struct Picker { spot: Spot, field: Entity<Field>, lines: Rc<Vec<Line_>>, asked: Option<(String, u8, u64)>, at: (usize, usize), scroll: UniformListScrollHandle, pick: Chosen, own: bool, was: Option<FocusHandle>, tones: bool, _sub: Subscription }
 const WIDE: usize = 9;
 const CELL: f32 = 38.;
+// The grid, its horizontal padding and the two borders determine the picker size.
+// Hovering a long name must never resize the anchored popup or move its hit targets.
+const PICKER_WIDTH: f32 = CELL * WIDE as f32 + 20.;
 
 /// Opens the picker beside `spot`. `own` allows the group's pictures too.
 pub fn open(be: &mut Be, spot: Spot, own: bool, w: &mut Window, cx: &mut Context<Be>, pick: impl Fn(&mut Be, Pick, &mut Window, &mut Context<Be>) + 'static) {
@@ -262,10 +265,13 @@ impl Be {
                 Line_::Head(s) => row().h(px(CELL)).px(px(5.)).items_end().pb(px(6.)).child(small_title(s.clone())).into_any_element(),
                 Line_::Cells(v) => row().h(px(CELL)).children(v.iter().enumerate().map(|(x, e)| {
                     let on = at == (y, x);
-                    row().id((y << 5) + x).justify_center().flex_none().size(px(CELL)).rounded(px(9.)).cursor_pointer().when(on, |d| d.bg(c.bg3))
+                    let cell = row().id((y << 5) + x).justify_center().flex_none().size(px(CELL)).rounded(px(9.)).cursor_pointer().when(on, |d| d.bg(c.bg3))
                         .child(match &e.pick { Pick::Plain(s) => div().text_size(px(23.)).line_height(px(30.)).child(SharedString::from(s.clone())).into_any_element(), Pick::Own(e) => own(e.file_id, 27.) })
                         .on_mouse_move(cx.listener(move |be, _, _, cx| if let Some(p) = &mut be.picker && p.at != (y, x) { p.at = (y, x); cx.notify(); }))
-                        .on_click(cx.listener(move |be, e: &ClickEvent, w, cx| { cx.stop_propagation(); choose(be, (y, x), e.modifiers().shift, w, cx); }))
+                        .on_click(cx.listener(move |be, e: &ClickEvent, w, cx| { cx.stop_propagation(); choose(be, (y, x), e.modifiers().shift, w, cx); }));
+                    #[cfg(test)]
+                    let cell = cell.relative().child(spot(format!("emoji-cell-{y}-{x}")));
+                    cell
                 })).into_any_element(),
             }).collect()
         })).track_scroll(&p.scroll).h(px(CELL * 7.4)).w(px(CELL * WIDE as f32));
@@ -278,18 +284,20 @@ impl Be {
         }
         let now = match l.get(at.0) { Some(Line_::Cells(v)) => v.get(at.1).cloned(), _ => None };
         let tone = self.prefs.tone;
-        let mut foot = row().h(px(50.)).px(px(12.)).gap(px(9.)).border_t_1().border_color(c.line);
+        let mut foot = row().w_full().min_w_0().h(px(50.)).px(px(12.)).gap(px(9.)).border_t_1().border_color(c.line);
         if tones { foot = foot.child(div().flex_1().text_size(px(12.5)).text_color(c.ink2).child(t("Skin colour", "Màu da"))).children((0..6u8).map(|n| row().id(("tone", n as usize)).justify_center().size(px(32.)).rounded(px(8.)).cursor_pointer().when(n == tone, |d| d.bg(c.bg3)).hover(move |s| s.bg(c.bg3)).child(emoji(&tinted("✋", n), 22.)).on_click(cx.listener(move |be, _, _, cx| { be.prefs.tone = n; be.save_prefs(); if let Some(p) = &mut be.picker { p.tones = false; } cx.notify(); })))); }
         else {
-            foot = foot.when(now.is_none(), |d| d.child(div().flex_1())).when_some(now, |d, e| d.child(match &e.pick { Pick::Plain(s) => emoji(s, 30.).into_any_element(), Pick::Own(e) => own(e.file_id, 30.) }).child(line(e.name).flex_1().text_color(c.ink2)))
+            foot = foot.when(now.is_none(), |d| d.child(div().flex_1())).when_some(now, |d, e| d.child(match &e.pick { Pick::Plain(s) => emoji(s, 30.).into_any_element(), Pick::Own(e) => own(e.file_id, 30.) }).child(line(e.name).flex_1().min_w_0().text_color(c.ink2)))
                 .child(row().id("tones").flex_none().justify_center().size(px(32.)).rounded(px(8.)).cursor_pointer().hover(move |s| s.bg(c.bg3)).child(emoji(&tinted("✋", tone), 20.)).tooltip(tip(t("Skin colour", "Màu da"), "")).on_click(cx.listener(|be, _, _, cx| { if let Some(p) = &mut be.picker { p.tones = true; } cx.notify(); })))
                 .when(own_ && self.can(), |d| d.child(btn("emoji-add", Look::Plain).h(px(29.)).child(ic(Icon::PLUS_BOLD, 11.)).child(t("Add ours", "Thêm emoji")).on_click(cx.listener(|be, _, w, cx| { shut(be, w, cx); add(be, vec![], w, cx); }))));
         }
         let none = l.is_empty();
-        let body = sheet().id("picker").overflow_hidden().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        let body = sheet().id("picker").w(px(PICKER_WIDTH)).min_w(px(PICKER_WIDTH)).max_w(px(PICKER_WIDTH)).flex_none().overflow_hidden().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .capture_key_down(cx.listener(|be, e: &KeyDownEvent, _, cx| match e.keystroke.key.as_str() { "left" => { go(be, -1, 0, cx); cx.stop_propagation(); } "right" => { go(be, 1, 0, cx); cx.stop_propagation(); } _ => {} }))
             .child(div().p(px(9.)).child(boxed(&p.field, window, cx))).child(bar)
             .child(if none { div().h(px(CELL * 7.4)).w(px(CELL * WIDE as f32)).flex().items_center().justify_center().text_color(c.ink3).child(t("Nothing found", "Không tìm thấy")).into_any_element() } else { div().px(px(9.)).child(grid).into_any_element() }).child(foot);
+        #[cfg(test)]
+        let body = body.relative().child(spot("emoji-picker-layout"));
         let place = match &p.spot { Spot::Named(n) => spot_of(n).unwrap_or_else(|| Bounds::new(window.mouse_position(), size(px(0.), px(0.)))), Spot::At(p) => Bounds::new(*p, size(px(0.), px(0.))), Spot::Middle => Bounds::new(point(window.viewport_size().width / 2. - px(180.), px(120.)), size(px(0.), px(0.))) };
         // Below what was pressed, or above it where there is no room.
         let tall = px(455.);

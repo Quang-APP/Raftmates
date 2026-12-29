@@ -1525,3 +1525,42 @@ fn making_one_and_going_in_by_a_link() {
     assert!(front(cx) == a && see(&a, cx, |b| b.toasts.iter().any(|t| t.bad)));
     let _ = cx;
 }
+
+#[test]
+fn emoji_picker_hover_keeps_geometry() {
+    use std::{cell::RefCell, rc::Rc};
+    let (be, mut cx) = open(182);
+    let original = lang::lang();
+    for language in [lang::Lang::Vi, lang::Lang::En] {
+        lang::set_lang(language);
+        let short = crate::emoji::all().iter().filter(|e| !e.skin).min_by_key(|e| e.name().chars().count()).unwrap();
+        let long = crate::emoji::all().iter().filter(|e| !e.skin).max_by_key(|e| e.name().chars().count()).unwrap();
+        for (width, height) in [(1366., 768.), (760., 480.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            let selected = Rc::new(RefCell::new(None));
+            let output = selected.clone();
+            be.update_in(cx, |be, w, cx| {
+                be.prefs.emoji = vec![short.c.into(), long.c.into()];
+                crate::emoji::open(be, crate::menu::Spot::At(point(px(width - 30.), px(height - 40.))), true, w, cx, move |_, p, _, _| *output.borrow_mut() = Some(p.key()));
+            });
+            cx = rest(cx);
+            let bounds = |label: &str| crate::ui::spot_of(label).unwrap_or_else(|| panic!("missing {label}"));
+            let panel = bounds("emoji-picker-layout");
+            let cells = [bounds("emoji-cell-1-0"), bounds("emoji-cell-1-1")];
+            assert!(panel.size.width >= px(340.) && panel.size.width <= px(362.));
+            for i in 0..16 {
+                let cell = cells[i % 2];
+                cx.simulate_mouse_move(cell.center(), None, Modifiers::default());
+                cx = rest(cx);
+                assert_eq!(bounds("emoji-picker-layout"), panel, "picker moved after hover {i} in {language:?}");
+                assert_eq!(bounds("emoji-cell-1-0"), cells[0]);
+                assert_eq!(bounds("emoji-cell-1-1"), cells[1]);
+            }
+            cx.simulate_click(cells[1].center(), Modifiers::default());
+            cx = rest(cx);
+            assert_eq!(selected.borrow().as_deref(), Some(long.c));
+            assert!(see(&be, cx, |be| be.picker.is_none()));
+        }
+    }
+    lang::set_lang(original);
+}
