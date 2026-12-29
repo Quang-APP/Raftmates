@@ -26,6 +26,7 @@ if [ "$what" != windows ]; then
 fi
 if [ "$what" != linux ]; then
     wait "$win"
+    python3 tools/verify_windows_pe.py target-win/x86_64-pc-windows-gnu/release/raftmates.exe
     makensis -V2 -DVERSION="$version" -DEXE="$PWD/target-win/x86_64-pc-windows-gnu/release/raftmates.exe" -DLICENSES="$tmp/licenses.txt" -DOUT="$PWD/$out/Raftmates-Setup.exe" packaging/raftmates.nsi
 fi
 python3 - "$out" "$version" <<'P'

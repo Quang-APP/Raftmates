@@ -227,7 +227,9 @@ cargo run --profile fast               # chạy thử app
 tools/release.sh                       # build bộ cài Linux và Windows vào server/site/download
 ```
 
-Build trên Linux cần Rust 1.95 trở lên, `clang`, `cmake`, `nasm` và các gói `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev`; lúc chạy cần `libvulkan1`. Build bản Windows từ Linux cần thêm `mingw-w64`, `nsis` và `rustup target add x86_64-pc-windows-gnu`.
+Build trên Linux cần Rust 1.95 trở lên, `clang`, `cmake`, `nasm` và các gói `libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev`; lúc chạy cần `libvulkan1`. Build bản Windows từ Linux cần thêm `mingw-w64`, `nsis` và chạy `rustup toolchain install $(sh app/win.sh --toolchain) --target x86_64-pc-windows-gnu` từ thư mục gốc.
+
+Bản 1.8.3 tạm ghim riêng Rust Windows-GNU ở 1.100.1: Rust 1.101 đổi cách dùng TLS, còn linker GNU trên Ubuntu 24.04 tạo sai relocation trong mã máy, dẫn đến app crash lúc khởi động khi Windows bật ASLR. Không tắt ASLR. Khi nâng Rust, cần chuyển sang toolchain Windows được hỗ trợ (GNU binutils ≥ 2.44, GCC ≥ 14.2, MinGW-w64 ≥ 12, hoặc MSVC), chạy `app/tools/verify_windows_pe.py` trên file EXE và test khởi động từ installer thật trên Windows trước khi phát hành.
 
 Tác giả các commit có sẵn để trung tính. Đặt tên của bạn trước khi commit: `git config user.name "Tên"`, `git config user.email "ban@example.com"`.
 

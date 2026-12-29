@@ -66,61 +66,21 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # Recover the two successful 1.8.2 installers from the timed-out verification run.
-      # Any production or packaging change makes this fall back to a fresh build.
-      - name: Check source identity for installer reuse
-        id: reuse
-        shell: bash
-        run: |
-          base=f894f200ed674e1e5957e3a8ea0764bd8e5b8871
-          if git cat-file -e "$base^{commit}" &&
-             git diff --quiet "$base" "$GITHUB_SHA" -- . ':(exclude).github/workflows/release.yml' ':(exclude)server/tests/serve.mjs'; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: Install build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y clang lld cmake nasm pkg-config libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libasound2-dev libpulse-dev libudev-dev libvulkan1 libfontconfig1-dev libfreetype-dev
-          if [ "${{ steps.reuse.outputs.enabled }}" != true ]; then
+          if [ "${{ matrix.platform }}" = windows ]; then
+            sudo apt-get install -y mingw-w64 nsis
+            toolchain=$(sh app/win.sh --toolchain)
+            rustup toolchain install "$toolchain" --profile minimal --target x86_64-pc-windows-gnu
+            rustup run "$toolchain" rustc --version
+            x86_64-w64-mingw32-ld --version
+          else
             rustup update stable
             rustup default stable
-            if [ "${{ matrix.platform }}" = windows ]; then
-              sudo apt-get install -y mingw-w64 nsis
-              rustup target add x86_64-pc-windows-gnu
-            fi
           fi
-      - name: Recover verified 1.8.2 installer
-        if: steps.reuse.outputs.enabled == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          case "${{ matrix.platform }}" in
-            linux)
-              id=18113381173
-              sha=7c0186711e685a12bbf29911a356915df32179f9a3478b5227b9c0f5e90939c7
-              asset=raftmates-linux-x86_64.tar.gz
-              ;;
-            windows)
-              id=18113267064
-              sha=b38580590b1f8264ef01ba0f8c3cc4b0400a7941d7152e9f781445a2ff4d3b2f
-              asset=Raftmates-Setup.exe
-              ;;
-          esac
-          archive=$(mktemp)
-          gh api "/repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$archive"
-          printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
-          entry=$(unzip -Z1 "$archive")
-          test "${entry##*/}" = "$asset"
-          mkdir -p server/site/download
-          unzip -p "$archive" "$entry" > "server/site/download/$asset"
-          test -s "server/site/download/$asset"
-          rm "$archive"
       - name: Build the existing installer format
-        if: steps.reuse.outputs.enabled != 'true'
         run: bash app/tools/release.sh "${{ matrix.platform }}"
       - name: Verify Linux archive
         if: matrix.platform == 'linux'
@@ -138,12 +98,20 @@ jobs:
           file "$tmp/raftmates/raftmates"
           ldd "$tmp/raftmates/raftmates" | tee "$tmp/deps"
           ! grep -q "not found" "$tmp/deps"
-      - name: Verify Windows installer
+      - name: Verify Windows executable and installer
         if: matrix.platform == 'windows'
         run: |
+          python3 -m unittest discover -s app/tools -p test_verify_windows_pe.py -v
+          python3 app/tools/verify_windows_pe.py app/target-win/x86_64-pc-windows-gnu/release/raftmates.exe --sha256-file "$RUNNER_TEMP/raftmates-windows-exe.sha256"
           file server/site/download/Raftmates-Setup.exe | tee /tmp/installer-type
           grep -q 'PE32' /tmp/installer-type
           test "$(head -c 2 server/site/download/Raftmates-Setup.exe)" = MZ
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'windows'
+        with:
+          name: windows-native-validation
+          path: ${{ runner.temp }}/raftmates-windows-exe.sha256
+          if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
           name: raftmates-${{ matrix.platform }}
@@ -152,8 +120,32 @@ jobs:
             server/site/download/Raftmates-Setup.exe
           if-no-files-found: error
 
+  verify-windows-startup:
+    needs: package
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: raftmates-windows
+          path: windows-validation
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-native-validation
+          path: windows-validation
+      - name: Install and launch the actual Windows release
+        shell: pwsh
+        run: |
+          $version = [regex]::Match((Get-Content app/Cargo.toml -Raw), '(?m)^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Groups[1].Value
+          if (!$version) { throw 'Could not get application version' }
+          & ./app/tools/verify_windows_startup.ps1 -Installer windows-validation/Raftmates-Setup.exe -PayloadSha windows-validation/raftmates-windows-exe.sha256 -Version $version
+
   release:
-    needs: [verify, package]
+    needs: [verify, package, verify-windows-startup]
     runs-on: ubuntu-24.04
     if: github.ref == 'refs/heads/main'
     permissions:

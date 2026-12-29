@@ -1,6 +1,6 @@
 [package]
 name = "raftmates-core"
-version = "1.8.2"
+version = "1.8.3"
 edition = "2024"
 license = "Apache-2.0"
 description = "Everything of Raftmates that is not on screen: data, sync, storage, media"
