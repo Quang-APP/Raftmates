@@ -245,7 +245,7 @@ impl Be {
     /// After signing in or out.
     pub fn settle(&mut self, was: Phase, window: &mut Window, cx: &mut Context<Self>) {
         match (was, self.e.phase) {
-            (a, Phase::Out) if a != Phase::Out => { crate::calls::leave(self, true, cx); crate::calls::quiet_ring(self); self.cards.clear(); self.close_all(window, cx); (self.route, self.page, self.paper, self.talk) = (Route::Home, None, None, None); self.back.clear(); self.ahead.clear(); self.to_door(window, cx); self.tell_raft(cx); if !self.home { let id = self.space.clone(); window.defer(cx, move |w, cx| crate::spaces::reopen(&id, None, w, cx)); } }
+            (a, Phase::Out) if a != Phase::Out => { self.media.cancel_all(); crate::media::forget(); crate::calls::leave(self, true, cx); crate::calls::quiet_ring(self); self.cards.clear(); self.close_all(window, cx); (self.route, self.page, self.paper, self.talk) = (Route::Home, None, None, None); self.back.clear(); self.ahead.clear(); self.to_door(window, cx); self.tell_raft(cx); if !self.home { let id = self.space.clone(); window.defer(cx, move |w, cx| crate::spaces::reopen(&id, None, w, cx)); } }
             (a, Phase::Ready) if a != Phase::Ready => { self.door = None; self.tell_raft(cx); }
             _ => {}
         }

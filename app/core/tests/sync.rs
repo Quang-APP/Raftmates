@@ -110,6 +110,29 @@ fn files_and_the_rest() {
     let data: Vec<u8> = (0..2_600_000u32).flat_map(|n| (n.wrapping_mul(2_654_435_761) >> 13).to_le_bytes()).take(2_600_000).collect();
     let (id, p) = (Id::new(), raftmates_core::io::Progress::default());
     h.upload(id, &data, json!({"name": "to.bin", "kind": "file", "mime": "application/octet-stream"}).as_object().cloned().unwrap(), &p, "").unwrap();
+    // The desktop's actual upload reader resumes a partially sent file, and never skips a changed equal-size piece.
+    struct Cut<'a> { input: std::io::Cursor<&'a [u8]>, stop: &'a std::sync::atomic::AtomicBool }
+    impl std::io::Read for Cut<'_> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.input.position() >= CHUNK as u64 { self.stop.store(true,std::sync::atomic::Ordering::Relaxed); }
+            std::io::Read::read(&mut self.input,buf)
+        }
+    }
+    let resume_id=Id::new(); let progress=io::Progress::default();
+    let mut payload=vec![13u8;CHUNK*2+9];
+    let meta=json!({"name":"resumed.bin","kind":"file"}).as_object().unwrap().clone();
+    let mut cut=Cut { input:std::io::Cursor::new(&payload),stop:&progress.stop };
+    assert_eq!(h.upload_reader(resume_id,&mut cut,payload.len() as u64,meta.clone(),&progress,"").unwrap_err().code,"stopped");
+    drop(cut);
+    assert_eq!(h.get(&format!("files/{resume_id}/parts?hashes=1")).unwrap()["hashes"].as_array().unwrap().len(),1);
+    payload[0]=25;
+    h.upload(resume_id,&payload,meta.clone(),&io::Progress::default(),"").unwrap();
+    assert_eq!(h.bytes(&format!("api/files/{resume_id}"),payload.len() as u64,&|_|{}).unwrap(),payload);
+    // Lost final response: same id/content is safely finalized, changed content is not overwritten.
+    h.upload(resume_id,&payload,meta.clone(),&io::Progress::default(),"").unwrap();
+    payload[0]=42;
+    assert_eq!(h.upload(resume_id,&payload,meta,&io::Progress::default(),"").unwrap_err().code,"file_changed");
+
     assert_eq!(p.part(), 1.0);
     let seen = std::cell::Cell::new(0);
     assert!(h.bytes(&format!("api/files/{id}"), 3_000_000, &|n| seen.set(n)).unwrap() == data, "comes back as it was sent");

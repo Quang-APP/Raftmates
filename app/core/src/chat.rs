@@ -295,11 +295,11 @@ mod tests {
         assert_eq!(w.shape(Some(4)), "^|HhHH|H!H");
         assert_eq!(w.shape(Some(6)), "^|HhHH|HH");
         // Two taken back in a row are one line, and what follows starts anew.
-        for m in messages(&w.s, w.room)[1..3].to_vec() { let st = delete(&m); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 }); }
+        for m in messages(&w.s, w.room)[1..3].to_vec() { let st = delete(&m); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false }); }
         assert_eq!(w.shape(None), "^|HxH|HH");
         // One of mine on its way stands last.
         let (id, st) = send(&w.s, w.room, Said { body: "đang gửi ", ..Said::default() });
-        w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 });
+        w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false });
         assert_eq!(lines(&w.s, w.room, None).last().and_then(Line::id), Some(id));
         assert_eq!(&*w.s.messages[&id].body, "đang gửi");
     }
@@ -345,8 +345,8 @@ mod tests {
         let at = seen(&w.s, &r, &l); assert_eq!((at.len(), at[&ids[1]].len(), at[&ids[1]][0].id), (1, 1, c));
         let m = w.s.messages[&ids[1]].clone(); let (yes, no) = readers(&w.s, &r, &m); assert_eq!((yes.len(), no.len()), (1, 1));
         // Put back to unread by me, although the mark was already set here.
-        let st = seat(&w.s, w.room, json!({"read": 1})).unwrap(); w.s.unmark(w.room); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 }); assert_eq!(w.s.unread(w.room), 2);
-        let st = seat(&w.s, w.room, json!({"level": "none"})).unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 }); assert_eq!((w.s.unread(w.room), waiting(&w.s)), (2, 0));
+        let st = seat(&w.s, w.room, json!({"read": 1})).unwrap(); w.s.unmark(w.room); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false }); assert_eq!(w.s.unread(w.room), 2);
+        let st = seat(&w.s, w.room, json!({"level": "none"})).unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false }); assert_eq!((w.s.unread(w.room), waiting(&w.s)), (2, 0));
     }
     #[test]
     fn rings_only_when_it_should() {
@@ -354,7 +354,7 @@ mod tests {
         let me = w.me;
         let id = w.say(w.binh, "ê", 0); let (r, m) = (w.s.rooms[&w.room].clone(), w.s.messages[&id].clone());
         assert!(rings(&w.s, &r, &m));
-        let st = seat(&w.s, w.room, json!({"level": "mentions"})).unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 });
+        let st = seat(&w.s, w.room, json!({"level": "mentions"})).unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false });
         assert!(!rings(&w.s, &r, &m));
         for body in [md::user_token("An", me), md::user_token("mọi người", Id::EVERYONE)] { let id = w.say(w.binh, &format!("{body} ơi"), 0); assert!(rings(&w.s, &r, &w.s.messages[&id])); }
         let id = w.say(me, "của mình", 0); assert!(!rings(&w.s, &r, &w.s.messages[&id]));
@@ -364,7 +364,7 @@ mod tests {
         let mut w = World::new(); w.open();
         let ask = Ask { q: " Ăn gì? ".into(), opts: vec!["Bún  bò".into(), "".into(), "bun bo".into(), "Phở".into()], ..Ask::default() };
         assert!(ask.ready()); assert_eq!(ask.choices(), ["Bún bò", "Phở"]); assert!(!Ask { opts: vec!["a".into(), "A".into()], ..ask.clone() }.ready());
-        let push = |w: &mut World, st: Step| w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 });
+        let push = |w: &mut World, st: Step| w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false });
         let (id, st) = send(&w.s, w.room, Said { poll: Some(ask), ..Said::default() }); push(&mut w, st);
         let get = |w: &World| w.s.messages[&id].clone(); let mine = |w: &World| picks(&w.s, get(w).poll.as_ref().unwrap()).join(",");
         assert_eq!(&*get(&w).poll.as_ref().unwrap().q, "Ăn gì?");
@@ -378,7 +378,7 @@ mod tests {
     fn answers_belong_together() {
         let mut w = World::new(); w.open();
         let a = w.say(w.binh, "**gốc** nè", 0);
-        let reply = |w: &mut World, to: Id| { let (id, st) = send(&w.s, w.room, Said { body: "ừ", reply: Some(to), ..Said::default() }); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 }); id };
+        let reply = |w: &mut World, to: Id| { let (id, st) = send(&w.s, w.room, Said { body: "ừ", reply: Some(to), ..Said::default() }); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false }); id };
         let b = reply(&mut w, a); w.say(w.chi, "chuyện khác", 0); let c = reply(&mut w, b);
         assert_eq!(answers(&w.s, w.room, a).iter().map(|m| m.id).collect::<Vec<_>>(), [a, b, c]);
         assert_eq!(&*w.s.messages[&b].quote.as_ref().unwrap().text, "gốc nè"); assert_eq!(answered(&lines(&w.s, w.room, None)), HashMap::from([(a, 1), (b, 1)]));
@@ -389,9 +389,9 @@ mod tests {
     fn a_direct_chat_has_one_place() {
         let mut w = World::new();
         let (id, st) = direct(&w.s, w.binh).unwrap(); assert_eq!(id, mix(w.binh, w.me));
-        let st = st.unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 });
+        let st = st.unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false });
         assert!(direct(&w.s, w.binh).unwrap().1.is_none()); assert_eq!(title(&w.s, &w.s.rooms[&id]), "Trần Bình"); assert_eq!(members(&w.s, &w.s.rooms[&id]).len(), 2);
-        let (me, st) = direct(&w.s, w.me).unwrap(); let st = st.unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0 }); assert!(is_notes(&w.s, &w.s.rooms[&me]));
+        let (me, st) = direct(&w.s, w.me).unwrap(); let st = st.unwrap(); w.s.push(crate::store::Pending { id: Id::new(), ops: st.ops, patches: st.patches, at: 0, tries: 0, paused: false }); assert!(is_notes(&w.s, &w.s.rooms[&me]));
         assert_ne!(mix(id, w.binh), mix(mix(w.chi, w.binh), w.binh), "each has a seat of their own in each of two chats");
     }
 }

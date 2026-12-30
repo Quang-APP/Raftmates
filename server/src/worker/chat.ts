@@ -60,6 +60,15 @@ function files(c: Ctx, r: Room, s: string): FileMeta[] {
   });
 }
 export const SHARED = "shared-files";
+/** A chat attachment lives as long as any live message references it. Files on issues/pages are independent. */
+function unlinked(c: Ctx, ids: string[]) {
+  for (const id of new Set(ids)) {
+    const f = c.db.get("file", id);
+    if (!f || f.deletedAt || !f.issueId || (f.issueId !== SHARED && !c.db.get("room", f.issueId)) || c.db.fileRooms(id).length) continue;
+    c.db.run(`UPDATE file SET issueId=NULL, deletedAt=? WHERE id=?`, c.now, id);
+  }
+}
+const attachments = (f: FileMeta[]) => f.flatMap((x) => x.thumbId ? [x.id, x.thumbId] : [x.id]);
 function ended(p: Poll, now: number) { return !!p.closed || (!!p.ends && p.ends <= now); }
 
 /** Whom a message calls. */
@@ -94,8 +103,11 @@ function purge(c: Ctx, r: Room) {
   const { db } = c;
   for (const x of db.all<{ id: string }>(`SELECT id FROM message WHERE roomId=?`, r.id)) setSearch(db, "m:" + x.id, r.id, null);
   // A room goes as a whole, and the apps let go of all in it: no need to tell them of every message.
+  const files = db.all<{ fileId: string }>(`SELECT DISTINCT fileId FROM chatFile WHERE roomId=?`, r.id).map((x) => x.fileId);
   db.run(`DELETE FROM message WHERE roomId=?`, r.id); db.run(`DELETE FROM seat WHERE roomId=?`, r.id);
-  db.run(`UPDATE file SET issueId=NULL, deletedAt=COALESCE(deletedAt,?) WHERE issueId=?`, c.now, r.id);
+  unlinked(c, files);
+  // Legacy orphaned attachments assigned to the room should not survive its deletion.
+  db.run(`UPDATE file SET issueId=NULL, deletedAt=COALESCE(deletedAt,?) WHERE issueId=? AND id NOT IN (SELECT fileId FROM chatFile)`, c.now, r.id);
   for (const n of db.list("notification", `WHERE issueId=?`, r.id)) db.del("notification", n);
   db.del("room", r); db.announce("room", r.id);
 }
@@ -170,15 +182,18 @@ Object.assign(OPS, {
     if (isEmptyDoc(s) && !m.poll) throw new Err(400, "empty", "Write something first");
     if (s === m.body) return;
     const was = docIds(m.body, "mention");
+    const before = attachments(m.files);
     c.db.patch("message", m, { body: s, editedAt: c.now, files: files(c, r, s) });
+    unlinked(c, before);
     again(c, m, r);
     call(c, r, m, was);
   }),
   "message.delete": op("viewer", obj({ id }), (c, a) => {
     const [m, r] = said(c, a.id);
     if (!mine(c, m.userId) && !atLeast(c, "admin")) throw new Err(403, "forbidden", "Only the writer or an admin can delete a message");
-    for (const f of m.files) c.db.run(`UPDATE file SET issueId=NULL, deletedAt=? WHERE id IN (?,?) AND issueId=? AND deletedAt IS NULL`, c.now, f.id, f.thumbId, r.id);
+    const before = attachments(m.files);
     c.db.patch("message", m, { body: "", deletedAt: c.now, reactions: {}, files: [], poll: null, quote: null, replyTo: null, fwd: null, call: null });
+    unlinked(c, before);
     again(c, m, r);
     for (const n of c.db.list("notification", `WHERE issueId=? AND kind='chat'`, r.id)) if (n.data.messageId === m.id) c.db.del("notification", n);
   }),

@@ -161,6 +161,43 @@ it("carries files, and takes them along when a message goes", async () => {
   await an.ops(["room.delete", { id: r }]); expect((await an.get("room/" + r)).status).toBe(404);
 });
 
+it("checks current room access to a chat file, and keeps it until its last live reference", async () => {
+  const r = await mk("Private file", { memberIds: [B] }), r2 = await mk("Forwarded privately", { memberIds: [C] }, binh);
+  const f = newId(), data = new TextEncoder().encode("private text");
+  await an.post("files", { id: f, name: "secret.txt", size: data.length, kind: "file" });
+  expect((await an.raw("PUT", `files/${f}/0`, data)).status).toBe(200);
+  expect((await an.post(`files/${f}/done`)).status).toBe(200);
+  expect((await binh.get("files/" + f)).status).toBe(404);
+  const text = `![secret.txt](file:${f})`, a = await say(r, text), b = await say(r, text);
+  expect((await binh.get("files/" + f)).status).toBe(200);
+  expect((await chi.get("files/" + f)).status).toBe(404);
+  expect((await xem.raw("HEAD", "files/" + f)).status).toBe(404);
+  await an.ops(["message.delete", { id: a }]);
+  expect((await binh.get("files/" + f)).body).toBe("private text");
+  // An already-populated pre-upgrade database acquires the same reference index on migration.
+  for (const trigger of ["chatFile_insert", "chatFile_update", "chatFile_delete"]) await an.call("POST", "__test/sql", "DROP TRIGGER " + trigger);
+  await an.call("POST", "__test/sql", "DROP TABLE chatFile");
+  await an.call("POST", "__test/sql", "UPDATE schema SET version=version-1");
+  expect((await an.get("__test/migrate")).status).toBe(200);
+  expect((await binh.get("files/" + f)).status).toBe(200);
+  expect((await chi.get("files/" + f)).status).toBe(404);
+  const c = await say(r2, text, binh, { fwd: A });
+  expect((await chi.get("files/" + f)).status).toBe(200);
+  expect((await xem.get("files/" + f)).status).toBe(404);
+  expect((await xem.get("export")).status).toBe(403);
+  await an.ops(["room.update", { id: r, memberIds: [A] }]);
+  // B still has an independent reference in r2. A loses access after deleting the final reference in r.
+  expect((await binh.get("files/" + f)).status).toBe(200);
+  await an.ops(["message.edit", { id: b, body: "removed the file" }]);
+  expect((await an.raw("GET", "files/" + f, undefined, { "if-none-match": `"${f}"` })).status).toBe(404);
+  expect((await chi.get("files/" + f)).status).toBe(200);
+  expect((await an.get("export")).body.data.file.some((x: any) => x.id === f)).toBe(false);
+  await binh.ops(["room.update", { id: r2, memberIds: [B] }]);
+  expect((await chi.raw("GET", "files/" + f, undefined, { range: "bytes=0-2" })).status).toBe(404);
+  await binh.ops(["message.delete", { id: c }]);
+  expect((await binh.get("files/" + f)).status).toBe(404);
+});
+
 it("finds what was said", async () => {
   const r = await mk("Tìm"), a = await say(r, "Mua **đèn lồng** cho sự kiện"), b = await say(r, "đèn đường bị hỏng", binh); await an.ops(["issue.create", { id: newId(), title: "Sửa đèn bàn" }]);
   const got = async (q: string, c = an) => (await c.get(`search?q=${encodeURIComponent(q)}`)).body;

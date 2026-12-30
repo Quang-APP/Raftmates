@@ -4808,7 +4808,7 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "raftmates"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "async-channel",
  "gpui",
@@ -4826,7 +4826,7 @@ dependencies = [
 
 [[package]]
 name = "raftmates-call"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "ashpd",
  "async-io",
@@ -4848,7 +4848,7 @@ dependencies = [
 
 [[package]]
 name = "raftmates-core"
-version = "1.8.3"
+version = "1.8.4"
 dependencies = [
  "async-channel",
  "getrandom 0.4.4",
@@ -4856,6 +4856,7 @@ dependencies = [
  "libc",
  "libwebp-sys",
  "polling",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",

@@ -12,6 +12,11 @@ pub const SIDE: u32 = 2560;
 pub const THUMB: u32 = 720;
 /// The most pixels a picture may have, so a prepared file can't fill the memory.
 const PIXELS: u64 = 120_000_000;
+const ANIMATION_BYTES: u64 = 64 << 20;
+fn animation_frames(w: u32, h: u32) -> usize {
+    let frame = u64::from(w).saturating_mul(u64::from(h)).saturating_mul(4);
+    (ANIMATION_BYTES / frame.max(1)).min(400) as usize
+}
 
 pub struct Ready { pub data: Vec<u8>, pub name: String, pub kind: FileKind, pub width: Option<u32>, pub height: Option<u32>, pub duration: Option<f64>, pub hash: Option<String>, pub thumb: Option<Vec<u8>>, pub before: u64 }
 impl Ready {
@@ -54,11 +59,9 @@ pub fn frames(data: &[u8], max: u32) -> Option<Vec<(RgbaImage, u32)>> {
         if w as u64 * h as u64 > PIXELS / 4 { return None; }
         let (sw, sh) = fit(w, h, max);
         let mut out: Vec<(RgbaImage, u32)> = vec![];
-        for f in d.into_frames().take(400) {
+        for f in d.into_frames().take(animation_frames(sw, sh)) {
             let Ok(f) = f else { break };
             let ms = f.delay().numer_denom_ms();
-            // 64 MB of frames is enough for any joke.
-            if out.len() as u64 * sw as u64 * sh as u64 * 4 > 64 << 20 { break; }
             out.push((flip(small(f.into_buffer())), (ms.0 / ms.1.max(1)).max(20)));
         }
         return (!out.is_empty()).then_some(out);
@@ -66,7 +69,8 @@ pub fn frames(data: &[u8], max: u32) -> Option<Vec<(RgbaImage, u32)>> {
     if data.get(12..16) == Some(b"VP8X") && data.get(20).is_some_and(|f| f & 2 != 0) && let Ok(d) = image::codecs::webp::WebPDecoder::new(Cursor::new(data)) {
         let (w, h) = d.dimensions();
         if w as u64 * h as u64 > PIXELS / 4 { return None; }
-        let out: Vec<_> = d.into_frames().take(400).map_while(Result::ok).map(|f| { let ms = f.delay().numer_denom_ms(); (flip(small(f.into_buffer())), (ms.0 / ms.1.max(1)).max(20)) }).collect();
+        let (sw, sh) = fit(w, h, max);
+        let out: Vec<_> = d.into_frames().take(animation_frames(sw, sh)).map_while(Result::ok).map(|f| { let ms = f.delay().numer_denom_ms(); (flip(small(f.into_buffer())), (ms.0 / ms.1.max(1)).max(20)) }).collect();
         if !out.is_empty() { return Some(out); }
     }
     Some(vec![(flip(small(decode(data)?.into_rgba8())), 0)])
@@ -403,5 +407,19 @@ mod tests {
         tell.stop.store(true, Relaxed);
         assert!(file(&p, &tell).is_err());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use super::*;
+    #[test]
+    fn animated_decode_has_a_byte_budget_not_only_a_frame_count() {
+        for (w,h) in [(1,1),(96,96),(512,512),(1100,1100),(2560,2560),(2560,1440)] {
+            assert!(animation_frames(w,h) <= 400);
+            assert!((animation_frames(w,h) as u64) * u64::from(w) * u64::from(h) * 4 <= ANIMATION_BYTES);
+        }
+        assert_eq!(animation_frames(512,512),64);
+        assert_eq!(animation_frames(2560,2560),2);
     }
 }

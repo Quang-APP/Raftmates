@@ -44,7 +44,7 @@ pub struct Op { pub op: String, pub args: Value }
 pub fn op(name: &str, args: Value) -> Op { Op { op: name.into(), args } }
 /// A change of mine that the server has not confirmed yet.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Pending { pub id: Id, pub ops: Vec<Op>, pub patches: Vec<Patch>, pub at: Ms, #[serde(default)] pub tries: u32 }
+pub struct Pending { pub id: Id, pub ops: Vec<Op>, pub patches: Vec<Patch>, pub at: Ms, #[serde(default)] pub tries: u32, #[serde(default)] pub paused: bool }
 
 macro_rules! tables {
     ($($f:ident : $t:ident = $s:literal),+ $(,)?) => {
@@ -61,6 +61,8 @@ macro_rules! tables {
                     _ => false,
                 }
             }
+            /// A known row must decode completely before any sync cursor advances. Unknown models remain forward compatible.
+            fn valid(m: &str, v: &Value) -> bool { match m { $($s => $t::deserialize(v).is_ok(),)+ _ => true } }
             fn json(&self, m: &str, id: Id) -> Option<Value> { match m { $($s => serde_json::to_value(self.$f.get(&id)?.as_ref()).ok(),)+ _ => None } }
             fn copy_from(&mut self, o: &Tables, m: &str, id: Id) { match m { $($s => match o.$f.get(&id) { Some(x) => { self.$f.insert(id, x.clone()); } None => { self.$f.remove(&id); } },)+ _ => {} } }
         }
@@ -163,6 +165,12 @@ impl Store {
             if !self.view.write(m, id, v.as_ref()) { self.view.copy_from(&self.base, m, id); }
         }
         self.rev += 1;
+    }
+    pub fn valid_changes(changes: &[Change]) -> bool {
+        changes.iter().all(|c| c.v.as_ref().is_none_or(|v| v.get("id").and_then(Value::as_str).and_then(Id::parse) == Some(c.id) && Tables::valid(&c.m, v)))
+    }
+    pub fn valid_full(full: &Map<String, Value>) -> bool {
+        full.contains_key("workspace") && full.contains_key("user") && full.values().all(Value::is_array) && full.iter().all(|(m, rows)| rows.as_array().is_some_and(|rows| rows.iter().all(|v| v.get("id").and_then(Value::as_str).and_then(Id::parse).is_some() && Tables::valid(m, v))))
     }
     pub fn reset(&mut self, me: Option<Id>, cursor: i64, full: &Map<String, Value>) {
         *self = Store { me, cursor, pending: std::mem::take(&mut self.pending), marks: std::mem::take(&mut self.marks), rev: self.rev + 1, ..Store::default() };
@@ -376,7 +384,7 @@ pub mod tests {
     }
     fn id(v: &Value) -> Id { Id::parse(v["id"].as_str().unwrap()).unwrap() }
     fn ch(m: &str, v: &Value) -> Change { Change { m: m.into(), id: id(v), v: Some(v.clone()) } }
-    fn pend(patches: Vec<Patch>) -> Pending { Pending { id: Id::new(), ops: vec![], patches, at: 0, tries: 0 } }
+    fn pend(patches: Vec<Patch>) -> Pending { Pending { id: Id::new(), ops: vec![], patches, at: 0, tries: 0, paused: false } }
 
     #[test]
     fn my_change_shows_at_once_and_yields_to_the_truth() {

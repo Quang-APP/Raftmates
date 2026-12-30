@@ -42,28 +42,36 @@ pub fn choose(cx: &mut Context<Be>, w: &mut Window, many: bool, then: impl FnOnc
 
 // ---- a newer version
 pub enum Get { Idle, Busy(u32), Bad(String) }
-pub struct Newer { pub version: String, file: String, size: u64, pub state: Get }
-/// `1.10.0` is newer than `1.9.2`.
-fn above(a: &str, b: &str) -> bool { let n = |s: &str| s.split('.').map(|x| x.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>(); n(a) > n(b) }
+pub struct Newer { pub version: String, file: String, size: u64, digest: String, pub authenticated: bool, pub state: Get }
+/// "1.10.0" is newer than "1.9.2". Malformed version numbers are not updates.
+fn above(a: &str, b: &str) -> bool { raftmates_core::update::version(a).zip(raftmates_core::update::version(b)).is_some_and(|(a,b)|a>b) }
 pub fn newer(v: &Value) -> Option<Newer> {
     let version = v["version"].as_str().filter(|x| above(x, VERSION))?;
-    let f = &v[if cfg!(windows) { "windows" } else { "linux" }];
-    let (file, size) = (f["file"].as_str()?, f["size"].as_u64()?);
-    // Only a plain file name from the group's own server.
-    if file.is_empty() || size == 0 || !file.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) || file.starts_with('.') { return None; }
-    Some(Newer { version: version.into(), file: file.into(), size, state: Get::Idle })
+    let platform = if cfg!(windows) { "windows" } else { "linux" };
+    let f = &v[platform];
+    let expected = raftmates_core::update::FILES.iter().find(|(k,_)|*k==platform)?.1;
+    let (file, size) = (f["file"].as_str().filter(|x|*x==expected)?, f["size"].as_u64().filter(|n|(1..raftmates_core::update::MAX_INSTALLER).contains(n))?);
+    let digest = f["sha256"].as_str().unwrap_or("").to_string();
+    let authenticated = option_env!("RAFTMATES_UPDATE_PUBLIC_KEY_HEX").is_some_and(|key|raftmates_core::update::signed(v,key));
+    Some(Newer { version: version.into(), file: file.into(), size, digest, authenticated, state: Get::Idle })
 }
 pub fn update(be: &mut Be, _: &ClickEvent, w: &mut Window, cx: &mut Context<Be>) {
     if be.media.busy() { return be.say(t("Files are still being sent. Try again in a moment.", "File đang được gửi, chờ xong rồi cập nhật nhé."), cx); }
     let Some(h) = be.e.http().cloned() else { return };
     let Some(n) = &mut be.newer else { return };
+    if !n.authenticated {
+        // The group server alone isn't a trusted source of executables. Old/unsigned releases remain available manually.
+        cx.open_url("https://github.com/Quang-APP/Raftmates/releases");
+        return be.say(t("Use the official release installer. This group update is not signed by the pinned release key.", "Hãy dùng bộ cài chính thức. Bản cập nhật của nhóm chưa có chữ ký từ khóa phát hành tin cậy."), cx);
+    }
     n.state = Get::Busy(0);
-    let (file, size) = (n.file.clone(), n.size);
+    let (file, size, digest) = (n.file.clone(), n.size, n.digest.clone());
     let tell: Arc<Progress> = Arc::default();
     let t2 = tell.clone();
     let rx = io::run(move || -> Result<Ready, String> {
-        let d = h.bytes(&format!("download/{file}"), 200 << 20, &|n| t2.sent.store(n, Relaxed)).map_err(|e| e.text())?;
+        let d = h.bytes(&format!("download/{file}"), size, &|n| t2.sent.store(n, Relaxed)).map_err(|e| e.text())?;
         if d.len() as u64 != size { return Err(t("The download was cut off. Try again.", "Bản tải về bị thiếu. Thử lại nhé.").into()); }
+        if io::sha256_hex(&d) != digest.to_ascii_lowercase() { return Err(t("Installer checksum failed. Nothing was changed.", "Mã kiểm tra bộ cài không khớp. Không thay đổi gì.").into()); }
         prepare(&file, &d)
     });
     cx.spawn(async move |be, cx| loop {
@@ -80,33 +88,63 @@ pub fn update(be: &mut Be, _: &ClickEvent, w: &mut Window, cx: &mut Context<Be>)
     }).detach();
 }
 /// The new version is in place, or its installer is ready to run.
-struct Ready(PathBuf);
+struct Ready { new: PathBuf, current: Option<PathBuf> }
 impl Ready {
     fn start(self) -> Result<(), String> {
-        let mut c = std::process::Command::new(&self.0);
-        // The installer waits for this program to end and opens the new one.
-        if cfg!(windows) { c.args(["/S", "/again"]); }
-        c.env("RAFTMATES_WAIT", "1").spawn().map(|_| ()).map_err(|_| t("The new version could not be started. Open the app again by hand.", "Không mở được bản mới. Bạn mở lại app nhé.").to_string())
+        let bad = || t("The new version could not be started. The previous version is kept.", "Không mở được bản mới. Bản trước vẫn được giữ.").to_string();
+        if let Some(current) = self.current {
+            // Keep one fallback binary on the same filesystem. Replace the current binary atomically.
+            let old = current.with_extension("previous");
+            let _ = std::fs::remove_file(&old);
+            std::fs::hard_link(&current, &old).map_err(|_|bad())?;
+            if std::fs::rename(&self.new,&current).is_err() { let _=std::fs::remove_file(&self.new); return Err(bad()); }
+            if std::process::Command::new(&current).env("RAFTMATES_WAIT","1").spawn().is_err() { let _=std::fs::rename(&old,&current); return Err(bad()); }
+            return Ok(());
+        }
+        std::process::Command::new(&self.new).args(["/S","/again"]).env("RAFTMATES_WAIT","1").spawn().map(|_|()).map_err(|_|bad())
     }
 }
 fn prepare(name: &str, d: &[u8]) -> Result<Ready, String> {
-    let cant = |_: std::io::Error| t("The new version could not be saved here. Install it by hand from the group's page.", "Không ghi được bản mới vào máy. Hãy tải và cài lại từ trang của nhóm.").to_string();
-    if cfg!(windows) { let p = std::env::temp_dir().join(name); std::fs::write(&p, d).map_err(cant)?; return Ok(Ready(p)); }
+    let cant = |_: std::io::Error| t("The verified update could not be staged. Install it by hand from the official release.", "Không chuẩn bị được bản cập nhật đã xác minh. Hãy cài thủ công từ bản phát hành chính thức.").to_string();
+    if cfg!(windows) {
+        if name != "Raftmates-Setup.exe" || !d.starts_with(b"MZ") { return Err(cant(std::io::Error::other("installer"))); }
+        let dir = std::env::temp_dir().join(format!("raftmates-install-{}", Id::new()));
+        std::fs::create_dir(&dir).map_err(cant)?;
+        let p=dir.join("Raftmates-Setup.exe"); disk::write(&p,d).map_err(cant)?;
+        return Ok(Ready { new:p,current:None });
+    }
+    if name != "raftmates-linux-x86_64.tar.gz" { return Err(cant(std::io::Error::other("installer"))); }
     let me = std::env::current_exe().map_err(cant)?;
     let dir = me.parent().map(Path::to_path_buf).unwrap_or_default();
     let tmp = dir.join(format!(".raftmates-new-{}", Id::new()));
+    let new = dir.join(format!(".raftmates-bin-{}", Id::new()));
     let made = (|| -> std::io::Result<()> {
-        std::fs::create_dir_all(&tmp)?;
-        std::fs::write(tmp.join("a.tar.gz"), d)?;
-        let ok = std::process::Command::new("tar").args(["-xzf", "a.tar.gz"]).current_dir(&tmp).status()?.success();
-        let new = tmp.join("raftmates").join("raftmates");
-        if !ok || std::fs::metadata(&new)?.len() < 1 << 20 { return Err(std::io::Error::other("tar")); }
-        // Taking its place in one step, so there is always a whole program there.
-        std::fs::rename(new, &me)
+        std::fs::create_dir(&tmp)?;
+        let archive = tmp.join("a.tar.gz"); disk::write(&archive,d)?;
+        let mut list=std::process::Command::new("tar").args(["-tzf"]).arg(&archive).stdout(std::process::Stdio::piped()).spawn()?;
+        let mut names=Vec::new();
+        list.stdout.take().ok_or_else(||std::io::Error::other("tar list stdout"))?.take(4097).read_to_end(&mut names)?;
+        if names.len()>4096 { let _=list.kill(); let _=list.wait(); return Err(std::io::Error::other("archive member list")); }
+        let status=list.wait()?;
+        let members=String::from_utf8(names).map_err(std::io::Error::other)?;
+        let allowed=["raftmates/","raftmates/raftmates","raftmates/install.sh","raftmates/raftmates.desktop","raftmates/raftmates.png","raftmates/licenses.txt","be/","be/be"];
+        let mut seen=std::collections::HashSet::new();
+        if !status.success() || !members.lines().all(|m|allowed.contains(&m) && seen.insert(m)) || !seen.contains("raftmates/raftmates") {
+            return Err(std::io::Error::other("unexpected archive members"));
+        }
+        // Extract only the exact executable to stdout, never archive-provided paths, modes or symlinks.
+        let mut tar=std::process::Command::new("tar").args(["-xOzf"]).arg(&archive).args(["--","raftmates/raftmates"]).stdout(std::process::Stdio::piped()).spawn()?;
+        let mut bytes=Vec::new();
+        tar.stdout.take().ok_or_else(||std::io::Error::other("tar stdout"))?.take((64<<20)+1).read_to_end(&mut bytes)?;
+        if bytes.len()>64<<20 { let _=tar.kill(); let _=tar.wait(); return Err(std::io::Error::other("executable size")); }
+        if !tar.wait()?.success() || bytes.len()<1<<20 || !bytes.starts_with(b"\x7fELF") { return Err(std::io::Error::other("executable")); }
+        disk::write(&new,&bytes)?;
+        #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&new,std::fs::Permissions::from_mode(0o755))?; }
+        Ok(())
     })();
-    let _ = std::fs::remove_dir_all(&tmp);
-    made.map_err(cant)?;
-    Ok(Ready(me))
+    let _=std::fs::remove_dir_all(&tmp);
+    if let Err(e)=made { let _=std::fs::remove_file(&new); return Err(cant(e)); }
+    Ok(Ready { new,current:Some(me) })
 }
 
 // ---- one window: a second start hands its link to the first and ends
@@ -246,9 +284,11 @@ mod tests {
     use serde_json::json;
     #[test]
     fn versions() {
-        assert!(above("1.10.0", "1.9.2") && above("2.0", "1.9.9") && !above("1.0.0", "1.0.0") && !above("0.9", "1.0.0") && !above("x", "1.0.0"));
+        assert!(above("1.10.0", "1.9.2") && above("2.0.0", "1.9.9") && !above("2.0", "1.9.9") && !above("1.0.0", "1.0.0") && !above("0.9", "1.0.0") && !above("x", "1.0.0"));
         let v = |f: &str, n: u64| newer(&json!({"version": "99.1.0", "windows": {"file": f, "size": n}, "linux": {"file": f, "size": n}}));
-        assert_eq!(v("raftmates-linux-x86_64.tar.gz", 9).unwrap().version, "99.1.0");
+        let file = if cfg!(windows) { "Raftmates-Setup.exe" } else { "raftmates-linux-x86_64.tar.gz" };
+        let next=v(file,9).unwrap();
+        assert_eq!(next.version, "99.1.0"); assert!(!next.authenticated);
         for f in ["../x", "a/b", "", ".x", "a b", "https://x"] { assert!(v(f, 9).is_none(), "{f}"); }
         assert!(v("a", 0).is_none() && newer(&json!({"version": VERSION})).is_none() && newer(&json!({})).is_none());
     }

@@ -25,3 +25,5 @@ pub mod ws;
 
 pub use lang::{Lang, plural, t};
 pub use model::*;
+
+pub mod update;

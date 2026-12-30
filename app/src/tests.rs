@@ -1564,3 +1564,47 @@ fn emoji_picker_hover_keeps_geometry() {
     }
     lang::set_lang(original);
 }
+
+#[test]
+fn reaction_count_changes_keep_chip_geometry_and_paused_sync_is_visible() {
+    let (be, mut cx) = open(183);
+    let r = room(&be,cx,"Xàm xí");
+    cx = go(&be,cx,Route::Room(r));
+    let people = see(&be,cx,|be|be.s().users.keys().copied().collect::<Vec<_>>());
+    assert!(people.len() >= 3);
+    let (c,id)=hears(&be,cx,r,"dang","Reaction geometry audit",json!({"reactions":{"😂":[people[0]],"🎉":[people[1],people[2]]}}));
+    cx=c;
+    let original=lang::lang();
+    for language in [lang::Lang::En,lang::Lang::Vi] {
+        lang::set_lang(language);
+        for (width,height) in [(1366.,768.),(760.,480.)] {
+            cx.simulate_resize(size(px(width),px(height)));
+            // Reset counts before each pass so that popularity reverses, without changing which chips exist.
+            let set=|cx: Cx, count: usize| {
+                be.update_in(cx,|be,_,cx| {
+                    let mut m=serde_json::to_value(&*be.e.store.messages[&id]).unwrap();
+                    m["reactions"]=json!({"😂":people[..count].to_vec(),"🎉":[people[1],people[2]]});
+                    be.e.store.apply(be.e.store.cursor+1,&[Change{m:"message".into(),id,v:Some(m)}]);cx.notify();
+                });
+                rest(cx)
+            };
+            cx=set(cx,1);
+            let bounds=|emoji:&str|crate::ui::spot_of(&format!("rx-m{id}-{emoji}")).expect("reaction chip rendered");
+            let before=[bounds("😂"),bounds("🎉")];
+            cx=set(cx,3);
+            assert_eq!([bounds("😂"),bounds("🎉")],before,"count changes must not reorder or resize chips");
+        }
+    }
+    lang::set_lang(original);
+    cx=go(&be,cx,Route::Home);
+    be.update_in(cx,|be,_,cx| {
+        be.e.mutate(vec![raftmates_core::store::op("message.send",json!({"roomId":r,"body":"kept"}))],vec![]);
+        be.e.store.pending[0].paused=true;cx.notify();
+    });
+    cx=rest(cx);
+    let at=crate::ui::spot_of("retry-outbox").expect("paused sync has a retry control").center();
+    assert!(see(&be,cx,|be|be.e.outbox_paused()));
+    cx.simulate_click(at,Modifiers::default());cx=rest(cx);
+    assert!(!see(&be,cx,|be|be.e.outbox_paused()));
+    assert!(see(&be,cx,|be|be.e.unsent()>0),"retry never drops the local change");
+}

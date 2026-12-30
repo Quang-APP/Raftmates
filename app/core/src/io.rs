@@ -3,6 +3,7 @@
 
 use std::{
     io::Read,
+    collections::HashMap,
     sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
     time::Duration,
 };
@@ -135,25 +136,57 @@ impl Http {
     /// A file from the web page of the server, such as the news about a newer app.
     pub fn plain(&self, path: &str) -> Answer { self.read(self.agent.get(format!("{}/{path}", split(&self.url).0)).call()) }
 
-    /// Sends a file in pieces. A dropped connection picks up at the piece that broke, not at the start.
+    /// Sends a file in fixed-size pieces, resuming only verified equal chunks.
     pub fn upload(&self, id: Id, data: &[u8], meta: Map<String, Value>, progress: &Progress, query: &str) -> Answer {
+        self.upload_reader(id, &mut std::io::Cursor::new(data), data.len() as u64, meta, progress, query)
+    }
+    pub fn upload_reader(&self, id: Id, data: &mut impl Read, size: u64, meta: Map<String, Value>, progress: &Progress, query: &str) -> Answer {
         let mut m = meta;
         m.insert("id".into(), Value::String(id.to_string()));
-        m.insert("size".into(), Value::from(data.len()));
+        m.insert("size".into(), Value::from(size));
         let m = Value::Object(m);
-        patient(progress, || self.post(&format!("files{query}"), &m))?;
-        progress.total.store(data.len() as u64, Relaxed);
-        progress.sent.store(0, Relaxed);
-        for (n, part) in data.chunks(CHUNK).enumerate() {
-            let before = (n * CHUNK) as u64;
-            patient(progress, || {
-                progress.sent.store(before, Relaxed);
-                let mut body = Counted { data: part, progress };
-                let r = self.auth(self.agent.put(format!("{}/files/{id}/{n}", api(&self.url)))).header("content-length", part.len().to_string()).header("content-type", "application/octet-stream").send(ureq::SendBody::from_reader(&mut body));
-                if progress.stop.load(Relaxed) { return Err(ApiError::new(0, "stopped")); }
-                self.read(r)
-            })?;
+        let init = patient(progress, || self.post(&format!("files{query}"), &m));
+        let (mut ready, mut hashes) = (false, HashMap::new());
+        match init {
+            Ok(v) if !v["resumed"].as_bool().unwrap_or(false) => {},
+            Ok(_) | Err(ApiError { status: 409, .. }) => {
+                let parts = patient(progress, || self.get(&format!("files/{id}/parts?hashes=1")))?;
+                ready = parts["ready"].as_bool().unwrap_or(false);
+                if let Some(parts) = parts["hashes"].as_array() { for p in parts {
+                    if let (Some(n), Some(bytes), Some(hash)) = (p[0].as_u64(), p[1].as_u64(), p[2].as_str()) { hashes.insert(n, (bytes, hash.to_string())); }
+                } }
+                if ready && hashes.is_empty() { return Err(ApiError::new(409, "already")); }
+            }
+            Err(e) => return Err(e),
         }
+        progress.total.store(size, Relaxed);
+        progress.sent.store(0, Relaxed);
+        let mut part = vec![0u8; CHUNK.min(size as usize)];
+        let mut before = 0u64;
+        let mut n = 0u64;
+        while before < size {
+            if progress.stop.load(Relaxed) { return Err(ApiError::new(0, "stopped")); }
+            let len = (size - before).min(CHUNK as u64) as usize;
+            let block = &mut part[..len];
+            data.read_exact(block).map_err(|_| ApiError::new(400, "file_changed"))?;
+            let same = hashes.get(&n).is_some_and(|(bytes, hash)| *bytes == len as u64 && sha256_hex(block) == *hash);
+            if same {
+                progress.sent.store(before + len as u64, Relaxed);
+            } else {
+                if ready { return Err(ApiError::new(409, "file_changed")); }
+                patient(progress, || {
+                    progress.sent.store(before, Relaxed);
+                    let mut body = Counted { data: block, progress };
+                    let r = self.auth(self.agent.put(format!("{}/files/{id}/{n}", api(&self.url)))).header("content-length", len.to_string()).header("content-type", "application/octet-stream").send(ureq::SendBody::from_reader(&mut body));
+                    if progress.stop.load(Relaxed) { return Err(ApiError::new(0, "stopped")); }
+                    self.read(r)
+                })?;
+            }
+            before += len as u64;
+            n += 1;
+        }
+        let mut extra = [0u8; 1];
+        if data.read(&mut extra).map_err(|_| ApiError::new(400, "file_changed"))? != 0 || ready && hashes.len() != n as usize { return Err(ApiError::new(400, "file_changed")); }
         patient(progress, || self.post(&format!("files/{id}/done"), &Value::Object(Map::new())))
     }
 }
@@ -183,6 +216,8 @@ impl Read for Counted<'_> {
     }
 }
 
+/// A portable checksum for uploads and verified release manifests.
+pub fn sha256_hex(data: &[u8]) -> String { ring::digest::digest(&ring::digest::SHA256, data).as_ref().iter().map(|x| format!("{x:02x}")).collect() }
 /// A value inside an address.
 pub fn encode(s: &str) -> String { s.bytes().map(|b| if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect() }
 

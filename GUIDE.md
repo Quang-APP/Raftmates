@@ -140,3 +140,11 @@ See the [complete guide](docs/README.vi.md#cho-ai-agent-quản-lý-issue) for su
 ## License
 
 Apache-2.0. Font, icon and dependency notices are included in `licenses.txt` with the installers.
+
+### Verified updates and private files
+
+Starting with 1.8.4, the app checks a pinned Ed25519 release key before automatically running an installer, verifies its SHA-256 digest, and stages the Linux executable without unpacking arbitrary archive paths. A previous Linux binary is kept as `raftmates.previous` after a successful replacement; if launching the new binary fails immediately the old one is restored. Unsigned/untrusted manifests offer **Official download** instead of running code from the group server. Existing GitHub release bundles, manual installation and `up.sh` remain supported. Only the new signed manifest enables automatic execution. Versions 1.8.3 and earlier cannot enforce the new signature check; use the official GitHub release bundle/installer for the initial upgrade.
+
+To enable signed automatic updates, the release maintainer generates and safeguards an Ed25519 key outside the repository (e.g. `openssl genpkey -algorithm ED25519 -out /secure/location/raftmates-release.pem`, using restrictive file permissions). Set GitHub Actions variable `RAFTMATES_UPDATE_PUBLIC_KEY_HEX` to the 32-byte public key in lowercase hex, and repository secret `RAFTMATES_UPDATE_PRIVATE_KEY` to the private PEM. The public variable is embedded in both installer builds, and only the release job receives the secret. The manifest tool verifies that the secret matches the pinned key. Both settings must be present for signing; with neither, the workflow publishes an unsigned bundle for manual installation. Never commit the private key. The release-signing key is intentionally not a group server credential.
+
+File access now follows current chat-room membership and active message references, including forwarded attachments and thumbnails. Deleting or editing away the last chat reference revokes the server copy; files independently belonging to an issue/document remain governed by that parent. Prior downloads or already cached data on another device cannot be retroactively erased. Agents' one-use upload addresses are consumed when a request claims them; after failure, request a new address with `upload_file`.

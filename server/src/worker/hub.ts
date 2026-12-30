@@ -205,7 +205,9 @@ export class Hub extends DurableObject<Env> {
       case "GET files/:id/parts": {
         const f = db.get("file", m![2]);
         if (!f || f.createdBy !== user.id) throw new Err(404, "gone");
-        return json({ ready: f.ready, parts: f.ready ? [] : await this.store(f.id).sizes() });
+        const store = this.store(f.id);
+        if (url.searchParams.has("hashes")) return json({ ready: f.ready, hashes: await store.checksums() });
+        return json({ ready: f.ready, parts: f.ready ? [] : await store.sizes() });
       }
       case "GET storage": return json(await this.storageInfo(admin ? user.id : null));
       case "POST storage/purge": only(admin); return json(await this.purgeFiles(true));
@@ -741,9 +743,10 @@ export class Hub extends DurableObject<Env> {
   async fileFor(token: string | null, id: string): Promise<{ error?: string; status?: number } & Partial<FileMeta> & { name: string; mime: string; size: number }> {
     this.db.usage.requests++;
     const none = { name: "", mime: "", size: 0 };
-    if (!(await this.session(token))) return { ...none, error: "signed_out", status: 401 };
+    const me = await this.session(token);
+    if (!me) return { ...none, error: "signed_out", status: 401 };
     const f = this.db.get("file", id);
-    if (!f?.ready) return { ...none, error: "gone", status: 404 };
+    if (!f?.ready || f.deletedAt || !this.db.fileVisible(f, me.user.id, false, true)) return { ...none, error: "gone", status: 404 };
     return f;
   }
   async uploadFor(token: string | null, id: string): Promise<{ error?: string; status?: number; size: number }> {
@@ -765,25 +768,48 @@ export class Hub extends DurableObject<Env> {
   private async drop(ticket: string) {
     if (!this.made || this.closing) return null;
     const t = this.db.one(`SELECT * FROM token WHERE hash=? AND kind='drop' AND expiresAt>?`, await sha(ticket), Date.now()), user = t && this.db.get("user", t.createdBy);
-    return t && user?.active && RANK[user.role] >= RANK.member ? { hash: t.hash as string, user, ...(JSON.parse(t.data) as { name: string; issueId: string | null; via: string; file: string }) } : null;
+    return t && user?.active && RANK[user.role] >= RANK.member ? { hash: t.hash as string, used: t.usedAt != null, user, ...(JSON.parse(t.data) as { name: string; issueId: string | null; via: string; file: string }) } : null;
   }
-  async dropFor(ticket: string): Promise<{ error?: string; message?: string; status?: number; id: string; max: number }> {
+  async dropFor(ticket: string, declared = 0): Promise<{ error?: string; message?: string; status?: number; id: string; max: number }> {
     this.db.usage.requests++;
     const d = await this.drop(ticket);
-    return d ? { id: d.file, max: Math.min(DROP_MAX, this.cap() - this.used()) } : { error: "gone", message: Hub.BUSY, status: 404, id: "", max: 0 };
+    // Claim synchronously in this hub before granting access to the file store. No second request can write or wipe it.
+    const claim = d && this.db.one(`SELECT usedAt FROM token WHERE hash=?`, d.hash);
+    if (!d || d.used || !claim || claim.usedAt != null) return { error: "gone", message: Hub.BUSY, status: 404, id: "", max: 0 };
+    const max = Math.min(DROP_MAX, this.cap() - this.used());
+    if (max <= 0) return { error: "storage_full", message: "The group's free storage is full", status: 507, id: "", max: 0 };
+    if (Number.isFinite(declared) && declared > max) return { error: "too_large", message: `At most ${Math.floor(max / 1048576)} MB fit`, status: 413, id: "", max: 0 };
+    // Reserve both this ticket and quota in one transaction. A crashed request leaves an incomplete file that purgeFiles can reclaim.
+    this.db.tx(() => {
+      this.db.run(`UPDATE token SET usedAt=? WHERE hash=? AND usedAt IS NULL`, Date.now(), d.hash);
+      this.db.put("file", { id: d.file, issueId: null, name: d.name, mime: "application/octet-stream", size: max, kind: "file", width: null, height: null, duration: null, hash: null, thumbId: null,
+        createdBy: d.user.id, createdAt: Date.now(), ready: false, deletedAt: null, originalSize: null }, false);
+    });
+    return { id: d.file, max };
   }
   async dropped(ticket: string, size: number, head: Uint8Array): Promise<{ error?: string; message?: string; status?: number; file: string; type: string; markdown: string; attached_to?: string }> {
     const { db } = this, d = await this.drop(ticket), none = { file: "", type: "", markdown: "" };
-    if (!d || db.get("file", d.file)) return { ...none, error: "gone", message: Hub.BUSY, status: 404 };
-    db.run(`DELETE FROM token WHERE hash=?`, d.hash);
+    const reserved = d && db.get("file", d.file);
+    if (!d || !d.used || !reserved || reserved.ready || reserved.createdBy !== d.user.id || size <= 0 || size > reserved.size) return { ...none, error: "gone", message: Hub.BUSY, status: 404 };
     const type = sniff(head) ?? "application/octet-stream", mime = type === "video/quicktime" ? "video/mp4" : type, family = mime.split("/")[0], [width, height] = measure(head) ?? [null, null];
-    db.put("file", {
-      id: d.file, issueId: null, name: d.name, mime, size, kind: family === "image" || family === "video" || family === "audio" ? family : "file", width, height, duration: null, hash: null, thumbId: null,
-      createdBy: d.user.id, createdAt: Date.now(), ready: true, deletedAt: null, originalSize: null,
-    }, false);
     const i = db.get("issue", d.issueId);
-    if (i && !i.trashedAt) this.commit({ user: d.user, via: d.via }, (c) => runOps(c, [{ op: "file.attach", args: { id: d.file, issueId: i.id } }]));
+    this.commit({ user: d.user, via: d.via }, (c) => {
+      db.put("file", { ...reserved, mime, size, kind: family === "image" || family === "video" || family === "audio" ? family : "file", width, height, ready: true }, false);
+      db.run(`DELETE FROM token WHERE hash=?`, d.hash);
+      if (i && !i.trashedAt) runOps(c, [{ op: "file.attach", args: { id: d.file, issueId: i.id } }]);
+    });
     return { file: d.file, type: mime, markdown: `![${d.name.replace(/([\\[\]])/g, "\\$1")}](file:${d.file})`, ...(i && !i.trashedAt ? { attached_to: `${db.get("workspace", "ws")!.key}-${i.number}` } : {}) };
+  }
+  /** Only an incomplete reservation may be cleaned up. A committed upload is never wiped on a lost reply. */
+  async dropAbort(ticket: string, id: string) {
+    const hash = await sha(ticket), t = this.db.one(`SELECT data FROM token WHERE hash=? AND kind='drop' AND usedAt IS NOT NULL`, hash);
+    const f = this.db.get("file", id);
+    if (!t || JSON.parse(t.data).file !== id || !f || f.ready) return;
+    // Remove the claim before any asynchronous wipe. A finalize racing a lost RPC response
+    // either won already (no token, ready row), or can no longer commit after this point.
+    this.db.run(`DELETE FROM token WHERE hash=?`, hash);
+    await this.store(id).wipe();
+    this.db.run(`DELETE FROM file WHERE id=? AND ready=0`, id);
   }
   /** The bytes of a small file, for an agent that wants to look at it. */
   async bytesOf(f: FileMeta): Promise<Uint8Array> { return new Uint8Array(await new Response(await this.store(f.id).read(0, f.size - 1)).arrayBuffer()); }
@@ -800,7 +826,7 @@ export class Hub extends DurableObject<Env> {
     if (a.kind !== "avatar" && RANK[me.user.role] < RANK.member) throw new Err(403, "forbidden", "You don't have permission to do that");
     if (a.size > (a.kind === "avatar" || a.kind === "thumb" ? 1_500_000 : a.kind === "emoji" ? MAX_EMOJI : MAX_FILE)) throw new Err(413, "too_large", "This file is too large");
     const old = db.get("file", a.id);
-    if (old && !restoring) { if (old.createdBy === me.user.id && !old.ready && old.size === a.size) return json({ ok: true }); throw new Err(409, "exists"); }
+    if (old && !restoring) { if (old.createdBy === me.user.id && !old.ready && old.size === a.size) return json({ ok: true, resumed: true }); throw new Err(409, "exists"); }
     await this.together();
     if (!restoring || !old) if (this.used() + a.size > this.cap()) throw new Err(507, "storage_full", "The group's free storage is full");
     const num = (v: unknown, max: number) => (typeof v === "number" && v > 0 && v <= max ? v : null);
@@ -940,7 +966,8 @@ export class Hub extends DurableObject<Env> {
       const people = db.list("user"), ids = new Set(snap.data.user.map((u: any) => u.id)), files = db.list("file"), kept = new Set(snap.data.file.map((f: any) => f.id));
       // Rooms this file knows of but doesn't hold: they stay as they are now.
       const has = new Set(snap.data.room.map((r: any) => r.id)), left = snap.hidden.filter((i) => !has.has(i)).flatMap((i) => { const r = db.get("room", i); return r ? [["room", r], ...db.list("message", `WHERE roomId=?`, i).map((v) => ["message", v]), ...db.list("seat", `WHERE roomId=?`, i).map((v) => ["seat", v])] as [ModelName, any][] : []; });
-      for (const f of files) if (!kept.has(f.id) && f.issueId && left.some((x) => x[1].id === f.issueId)) { snap.data.file.push(f); kept.add(f.id); }
+      const leftRooms = new Set(left.filter(([m]) => m === "room").map(([, r]) => r.id));
+      for (const f of files) if (!kept.has(f.id) && (f.issueId && leftRooms.has(f.issueId) || db.fileRooms(f.id).some((id) => leftRooms.has(id)))) { snap.data.file.push(f); kept.add(f.id); }
       const now = Date.now();
       for (const m of SNAPSHOT_MODELS) db.run(`DELETE FROM "${m}"`);
       db.run(`DELETE FROM search`); db.run(`DELETE FROM searchKey`); db.run(`DELETE FROM pageText`);

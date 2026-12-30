@@ -118,6 +118,7 @@ pub fn sign_out(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
 }
 pub fn out(be: &mut Be, w: &mut Window, cx: &mut Context<Be>) {
     let was = be.e.phase;
+    be.media.cancel_all();
     be.e.sign_out();
     crate::media::forget();
     (be.prefs.lists, be.prefs.recent, be.prefs.draft, be.prefs.texts, be.prefs.shut) = Default::default();

@@ -327,7 +327,7 @@ mod tests {
     use super::*;
     use crate::store::Store;
     fn note(k: &str, x: f32) -> Item { Item { i: Key::parse(k).unwrap(), ..Item::new(What::Note, Rect { x, y: 0., w: 200., h: 200. }) } }
-    fn pend(o: Op) -> Pending { Pending { id: Id::new(), ops: vec![o], patches: vec![], at: 0, tries: 0 } }
+    fn pend(o: Op) -> Pending { Pending { id: Id::new(), ops: vec![o], patches: vec![], at: 0, tries: 0, paused: false } }
 
     #[test]
     fn mine_lies_over_what_the_server_has() {

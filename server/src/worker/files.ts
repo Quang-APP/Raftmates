@@ -9,19 +9,42 @@ import { b64u, unb64u } from "./util";
  * free plan without R2 (R2 needs a paid subscription checkout, and can bill).
  */
 export class FileStore extends DurableObject<Env> {
+  private initialized = false;
   private ready() {
-    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS chunk (n INTEGER PRIMARY KEY, b BLOB NOT NULL)`);
+    if (this.initialized) return;
+    this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS chunk (n INTEGER PRIMARY KEY, b BLOB NOT NULL, sha TEXT)`);
+    if (!this.ctx.storage.sql.exec(`SELECT 1 FROM pragma_table_info('chunk') WHERE name='sha'`).toArray().length) this.ctx.storage.sql.exec(`ALTER TABLE chunk ADD COLUMN sha TEXT`);
+    this.initialized = true;
   }
+  private async digest(b: ArrayBuffer): Promise<string> { return [...new Uint8Array(await crypto.subtle.digest("SHA-256", b))].map((x) => x.toString(16).padStart(2, "0")).join(""); }
   async put(n: number, b: ArrayBuffer): Promise<number> {
     if (b.byteLength > CHUNK || b.byteLength === 0) throw new Error("bad chunk");
     this.ready();
-    this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO chunk VALUES (?,?)`, n, b);
+    const sha = await this.digest(b);
+    this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO chunk (n,b,sha) VALUES (?,?,?)`, n, b, sha);
     return b.byteLength;
   }
   /** Sizes of the stored pieces, used to resume an upload and to check a finished one. */
   async sizes(): Promise<[number, number][]> {
     this.ready();
     return this.ctx.storage.sql.exec<{ n: number; s: number }>(`SELECT n, length(b) s FROM chunk ORDER BY n`).toArray().map((r) => [r.n, r.s]);
+  }
+  /** A retry can skip only a piece whose bytes match the caller's piece. Old uploads are checked lazily. */
+  async checksums(): Promise<[number, number, string][]> {
+    this.ready();
+    const sql = this.ctx.storage.sql, list = sql.exec<{ n: number; s: number; sha: string | null }>(`SELECT n,length(b) s,sha FROM chunk ORDER BY n`).toArray();
+    const out: [number, number, string][] = [];
+    for (const r of list) {
+      let sha = r.sha;
+      if (!sha) {
+        const old = sql.exec<{ b: ArrayBuffer }>(`SELECT b FROM chunk WHERE n=?`, r.n).toArray()[0];
+        if (!old) continue;
+        sha = await this.digest(old.b);
+        // Don't write a digest over a concurrent replacement; old chunks are only used for this resume check.
+      }
+      out.push([r.n, r.s, sha]);
+    }
+    return out;
   }
   async head(): Promise<Uint8Array> {
     this.ready();
@@ -47,7 +70,7 @@ export class FileStore extends DurableObject<Env> {
       },
     });
   }
-  async wipe() { await this.ctx.storage.deleteAll(); }
+  async wipe() { await this.ctx.storage.deleteAll(); this.initialized = false; }
 }
 
 /**

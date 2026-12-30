@@ -1,6 +1,6 @@
 //! Pictures on screen, files on their way up and down.
 
-use std::{cell::RefCell, collections::HashMap, path::{Path, PathBuf}, sync::{Arc, atomic::Ordering::Relaxed}, time::Instant};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, atomic::{AtomicU64, Ordering::Relaxed}}, time::Instant};
 
 use raftmates_core::{act, disk, io::{self, ApiError, Http, Progress}, md, shrink, *};
 use gpui::{prelude::*, *};
@@ -10,6 +10,8 @@ use crate::{app::*, field::Field, icons::Icon, theme::*, ui::*};
 
 /// What is kept in memory at most, and on disk.
 const HOLD: usize = 36 << 20;
+const HARD: usize = 96 << 20;
+static CACHE_EPOCH: AtomicU64 = AtomicU64::new(0);
 const DISK: u64 = 400 << 20;
 
 struct Pic { img: Option<Arc<RenderImage>>, bytes: usize, used: Instant }
@@ -49,7 +51,7 @@ pub fn missing(key: &str) -> bool { SHELF.with(|s| s.borrow().pics.get(key).is_s
 /// The soft colours that stand in until a picture is there.
 fn soft(f: &FileMeta) -> Option<Arc<RenderImage>> {
     let h = f.hash.as_ref()?;
-    SHELF.with(|s| s.borrow_mut().soft.entry(f.id).or_insert_with(|| shrink::soft(h).map(|i| Arc::new(RenderImage::new(vec![image::Frame::new(i)])))).clone())
+    SHELF.with(|s| { let mut s=s.borrow_mut(); if s.soft.len()>=512 && !s.soft.contains_key(&f.id) { s.soft.clear(); } s.soft.entry(f.id).or_insert_with(|| shrink::soft(h).map(|i| Arc::new(RenderImage::new(vec![image::Frame::new(i)])))).clone() })
 }
 pub fn to_image(v: Vec<(image::RgbaImage, u32)>) -> RenderImage { RenderImage::new(v.into_iter().map(|(i, ms)| image::Frame::from_parts(i, 0, 0, image::Delay::from_numer_denom_ms(ms, 1))).collect::<Vec<_>>()) }
 
@@ -63,7 +65,8 @@ fn web_file(dir: &Path, key: &str) -> PathBuf {
         _ => rest.to_string(),
     })
 }
-fn fetch(h: Option<Http>, dir: &Path, key: &str) -> Result<Vec<(image::RgbaImage, u32)>, bool> {
+fn fetch(h: Option<Http>, dir: &Path, key: &str, epoch: u64) -> Result<Vec<(image::RgbaImage, u32)>, bool> {
+    if CACHE_EPOCH.load(Relaxed) != epoch { return Err(true); }
     let (kind, rest) = key.split_at(1);
     let max = match kind { "s" => 96, "q" => 360, "m" => 1100, "p" => 900, "i" => 64, _ => 2560 };
     let file = web_file(dir, key);
@@ -73,8 +76,9 @@ fn fetch(h: Option<Http>, dir: &Path, key: &str) -> Result<Vec<(image::RgbaImage
             let Some(h) = h else { return Err(false) };
             let path = if kind == "p" || kind == "i" { format!("api/preview/image?u={}{}", io::encode(rest), if kind == "i" { "&icon=1" } else { "" }) } else { format!("api/files/{rest}") };
             let d = h.bytes(&path, MAX_FILE, &|_| {}).map_err(|e: ApiError| e.passing())?;
-            let _ = std::fs::create_dir_all(dir.join("files"));
+            if CACHE_EPOCH.load(Relaxed) != epoch { return Err(true); }
             let _ = disk::write(&file, &d);
+            if CACHE_EPOCH.load(Relaxed) != epoch { let _=std::fs::remove_file(&file); return Err(true); }
             d
         }
     };
@@ -98,22 +102,36 @@ pub fn pump(be: &mut Be, window: &mut Window, cx: &mut Context<Be>) {
     for i in old { cx.drop_image(i, Some(window)); }
     for k in OLD.with(|o| std::mem::take(&mut *o.borrow_mut())) { let _ = std::fs::remove_file(web_file(be.e.dir(), &k)); }
     for key in jobs {
-        let (h, dir, k) = (be.e.http().cloned().filter(|_| !be.e.alone), be.e.dir().clone(), key.clone());
-        let rx = io::run(move || fetch(h, &dir, &k));
+        let (h, dir, k, epoch) = (be.e.http().cloned().filter(|_| !be.e.alone), be.e.dir().clone(), key.clone(), CACHE_EPOCH.load(Relaxed));
+        let rx = io::run(move || fetch(h, &dir, &k, epoch));
         cx.spawn(async move |be, cx| {
             let r = rx.recv().await.unwrap_or(Err(true));
             let _ = be.update(cx, |be, cx| {
-                SHELF.with(|s| {
+                if CACHE_EPOCH.load(Relaxed) != epoch { return; }
+                let dropped = SHELF.with(|s| {
                     let s = &mut *s.borrow_mut();
                     s.going.retain(|x| *x != key);
                     let pic = |img: Option<RenderImage>, bytes| Pic { img: img.map(Arc::new), bytes, used: Instant::now() };
+                    let mut dropped = vec![];
                     match r {
-                        Ok(v) => { let n = v.iter().map(|f| f.0.len()).sum(); s.pics.insert(key.clone(), pic(Some(to_image(v)), n)); }
+                        Ok(mut v) => {
+                            let mut total: usize = s.pics.values().map(|p|p.bytes).sum();
+                            let mut n: usize=v.iter().map(|f|f.0.len()).sum();
+                            // Keep a static preview under memory pressure instead of retaining hundreds of animation frames.
+                            if total.saturating_add(n)>HARD && v.len()>1 { v.truncate(1); n=v[0].0.len(); }
+                            while total.saturating_add(n)>HARD {
+                                let Some(old)=s.pics.iter().filter(|(_,p)|p.img.is_some()).min_by_key(|(_,p)|p.used).map(|(k,_)|k.clone()) else {break};
+                                if let Some(p)=s.pics.remove(&old) { total=total.saturating_sub(p.bytes); dropped.extend(p.img); }
+                            }
+                            if n<=HARD { s.pics.insert(key.clone(),pic(Some(to_image(v)),n)); }
+                        }
                         Err(false) => { s.pics.insert(key.clone(), pic(None, 0)); }
                         // No connection: ask again a little later.
                         Err(true) => {}
                     }
+                    dropped
                 });
+                for img in dropped { cx.drop_image(img,None); }
                 be.media.loads += 1;
                 if be.media.loads % 60 == 0 { let d = be.e.dir().join("files"); std::thread::spawn(move || disk::trim(&d, DISK)); }
                 cx.notify();
@@ -122,17 +140,27 @@ pub fn pump(be: &mut Be, window: &mut Window, cx: &mut Context<Be>) {
     }
 }
 /// After a sign-out nothing of the group stays in memory.
-pub fn forget() { SHELF.with(|s| *s.borrow_mut() = Shelf::default()); }
+pub fn forget() { CACHE_EPOCH.fetch_add(1,Relaxed); SHELF.with(|s| *s.borrow_mut() = Shelf::default()); }
 
 // ---- sending
 #[derive(Clone, PartialEq)]
-pub enum Stage { Prepare, Send, Bad(String) }
-pub struct Job { pub id: Id, pub name: String, pub stage: Stage, pub tell: Arc<Progress>, pub issue: Option<Id>, /** The room it is written for. */ pub room: Option<Id>, from: From, into: Option<WeakEntity<Field>>, draft: bool, /** Where on a canvas it is to lie. */ spot: Option<board::P> }
+pub enum Stage { Queued, Prepare, Send, Bad(String) }
+pub struct Job { pub id: Id, thumb: Id, pub name: String, pub stage: Stage, pub tell: Arc<Progress>, pub issue: Option<Id>, /** The room it is written for. */ pub room: Option<Id>, from: From, into: Option<WeakEntity<Field>>, draft: bool, /** Where on a canvas it is to lie. */ spot: Option<board::P> }
 #[derive(Clone)]
 pub enum From { Path(PathBuf), Data(String, Arc<Vec<u8>>) }
 #[derive(Default)]
-pub struct Media { pub jobs: Vec<Job>, loads: usize, pub opening: HashMap<Id, Arc<Progress>> }
-impl Media { pub fn busy(&self) -> bool { self.jobs.iter().any(|j| !matches!(j.stage, Stage::Bad(_))) } }
+pub struct Media { pub jobs: Vec<Job>, running: HashSet<Id>, video: Option<Id>, loads: usize, pub opening: HashMap<Id, Arc<Progress>> }
+const MEDIA_SLOTS: usize = 2;
+const MAX_QUEUED: usize = 40;
+static VIDEO_GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+impl Media {
+    pub fn busy(&self) -> bool { !self.running.is_empty() || self.jobs.iter().any(|j| !matches!(j.stage, Stage::Bad(_))) }
+    pub fn cancel_all(&mut self) { for j in &self.jobs { j.tell.stop.store(true,Relaxed); } for p in self.opening.values() { p.stop.store(true,Relaxed); } self.jobs.clear(); self.opening.clear(); }
+    fn next(&self) -> Option<Id> {
+        if self.running.len() >= MEDIA_SLOTS { return None; }
+        self.jobs.iter().find(|j| j.stage == Stage::Queued && (self.video.is_none() || shrink::kind_of(&j.name) != FileKind::Video)).map(|j| j.id)
+    }
+}
 
 /// How large a picture stands: as wide as a page, as in a talk, or as one of many.
 #[derive(Clone, Copy, PartialEq)]
@@ -150,12 +178,13 @@ impl Be {
     pub fn send_files(&mut self, l: Vec<From>, issue: Option<Id>, into: Option<Entity<Field>>, draft: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can() { return self.bad(t("You can look, but not change things. Ask an admin for a member seat.", "Bạn chỉ có quyền xem. Hãy nhờ quản trị đổi vai trò nếu cần."), cx); }
         if l.len() > 20 { self.bad(t("Twenty files at a time, please.", "Mỗi lần tối đa hai mươi file nhé."), cx); }
-        for f in l.into_iter().take(20) {
+        let room = MAX_QUEUED.saturating_sub(self.media.jobs.len());
+        if l.len().min(20) > room { self.bad(t("The upload queue is full. Wait for a file to finish.", "Hàng đợi gửi file đã đầy. Chờ một file hoàn thành nhé."), cx); }
+        for f in l.into_iter().take(20.min(room)) {
             let name = match &f { From::Path(p) => p.file_name().map_or("file".into(), |n| n.to_string_lossy().to_string()), From::Data(n, _) => n.clone() };
-            self.media.jobs.push(Job { id: Id::new(), name, stage: Stage::Prepare, tell: Arc::default(), issue, room: None, from: f, into: into.as_ref().map(|e| e.downgrade()), draft, spot: None });
-            let id = self.media.jobs.last().unwrap().id;
-            self.run_job(id, window, cx);
+            self.media.jobs.push(Job { id: Id::new(), thumb:Id::new(), name, stage: Stage::Queued, tell: Arc::default(), issue, room: None, from: f, into: into.as_ref().map(|e| e.downgrade()), draft, spot: None });
         }
+        self.start_jobs(window, cx);
     }
     /// Sends files that go into a message. The server ties them to the room once the message is there.
     pub fn send_to_room(&mut self, l: Vec<From>, room: Id, into: Entity<Field>, window: &mut Window, cx: &mut Context<Self>) {
@@ -167,24 +196,50 @@ impl Be {
     pub fn send_to_canvas(&mut self, f: From, page: Id, at: board::P, window: &mut Window, cx: &mut Context<Self>) {
         let name = match &f { From::Path(p) => p.file_name().map_or("file".into(), |n| n.to_string_lossy().to_string()), From::Data(n, _) => n.clone() };
         let id = Id::new();
-        self.media.jobs.push(Job { id, name, stage: Stage::Prepare, tell: Arc::default(), issue: Some(page), room: None, from: f, into: None, draft: false, spot: Some(at) });
-        self.run_job(id, window, cx);
+        if self.media.jobs.len() >= MAX_QUEUED { return self.bad(t("The upload queue is full.", "Hàng đợi gửi file đã đầy."), cx); }
+        self.media.jobs.push(Job { id, thumb:Id::new(), name, stage: Stage::Queued, tell: Arc::default(), issue: Some(page), room: None, from: f, into: None, draft: false, spot: Some(at) });
+        self.start_jobs(window, cx);
+    }
+    fn start_jobs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.e.http().is_none() { return; }
+        while let Some(id) = self.media.next() { self.run_job(id, window, cx); }
+        cx.notify();
     }
     fn run_job(&mut self, id: Id, window: &mut Window, cx: &mut Context<Self>) {
         let Some(h) = self.e.http().cloned() else { return };
         let Some(j) = self.media.jobs.iter_mut().find(|j| j.id == id) else { return };
+        self.media.running.insert(id);
+        if shrink::kind_of(&j.name) == FileKind::Video { self.media.video = Some(id); }
         (j.stage, j.tell) = (Stage::Prepare, Arc::default());
-        let (tell, from, issue, dir) = (j.tell.clone(), j.from.clone(), j.issue, self.e.dir().clone());
+        let (tell, from, name, issue, dir, thumb_id) = (j.tell.clone(), j.from.clone(), j.name.clone(), j.issue, self.e.dir().clone(), j.thumb);
         let (tx, step) = async_channel::bounded::<()>(1);
         let rx = io::run(move || -> Result<serde_json::Value, String> {
+            // Files that don't require decoding/transcoding take a single CHUNK-sized buffer.
+            let kind = shrink::kind_of(&name);
+            if let From::Path(p) = &from && !matches!(kind, FileKind::Image | FileKind::Video) {
+                let bad = || t("This file can't be read", "Không đọc được file này").to_string();
+                let mut input = std::fs::File::open(p).map_err(|_| bad())?;
+                let size = input.metadata().map_err(|_| bad())?.len();
+                if size == 0 || size > MAX_FILE { return Err(t("Choose a non-empty file no larger than 60 MB.", "Chọn file không rỗng, tối đa 60 MB.").into()); }
+                let mut m = serde_json::Map::new(); m.insert("name".into(), json!(name)); m.insert("kind".into(), json!(kind)); m.insert("originalSize".into(), json!(size));
+                if let Some(i) = issue { m.insert("issueId".into(), json!(i)); }
+                let _ = tx.try_send(());
+                return h.upload_reader(id, &mut input, size, m, &tell, "").map_err(|e| if e.code == "stopped" { String::new() } else { e.text() });
+            }
+            // At most one video encode across all open spaces, with cancel while waiting.
+            let gate = if kind == FileKind::Video {
+                Some(loop { if tell.stop.load(Relaxed) { return Err(String::new()); } match VIDEO_GATE.try_lock() { Ok(g) => break g, Err(std::sync::TryLockError::Poisoned(p)) => break p.into_inner(), Err(_) => std::thread::sleep(std::time::Duration::from_millis(100)) } })
+            } else { None };
             let r = match from { From::Path(p) => shrink::file(&p, &tell)?, From::Data(n, d) => shrink::picture(d.to_vec(), &n) };
+            drop(gate);
+            if tell.stop.load(Relaxed) { return Err(String::new()); }
             tell.sent.store(0, Relaxed);
             let _ = tx.try_send(());
-            let thumb = match &r.thumb { Some(b) => { let t = Id::new(); let quiet = Progress::default(); let mut m = serde_json::Map::new(); m.insert("name".into(), json!("thumb")); m.insert("kind".into(), json!("thumb")); h.upload(t, b, m, &quiet, "").map_err(|e| e.text())?; let _ = disk::write(&dir.join("files").join(t.to_string()), b); Some(t) } None => None };
+            let thumb = match &r.thumb { Some(b) => { let t = thumb_id; let quiet = Progress::default(); let mut m = serde_json::Map::new(); m.insert("name".into(), json!("thumb")); m.insert("kind".into(), json!("thumb")); h.upload(t, b, m, &quiet, "").map_err(|e| e.text())?; if tell.stop.load(Relaxed) { return Err(String::new()); } let _ = disk::write(&dir.join("files").join(t.to_string()), b); Some(t) } None => None };
             let mut m = r.meta(thumb);
             if let Some(i) = issue { m.insert("issueId".into(), json!(i)); }
             let v = h.upload(id, &r.data, m, &tell, "").map_err(|e| if e.code == "stopped" { String::new() } else { e.text() })?;
-            if r.kind == FileKind::Image && r.data.len() < 8 << 20 { let _ = std::fs::create_dir_all(dir.join("files")); let _ = disk::write(&dir.join("files").join(id.to_string()), &r.data); }
+            if !tell.stop.load(Relaxed) && r.kind == FileKind::Image && r.data.len() < 8 << 20 { let _ = std::fs::create_dir_all(dir.join("files")); let _ = disk::write(&dir.join("files").join(id.to_string()), &r.data); }
             Ok(v)
         });
         cx.spawn(async move |be, cx| { if step.recv().await.is_ok() { let _ = be.update(cx, |be, cx| { if let Some(j) = be.media.jobs.iter_mut().find(|j| j.id == id) { j.stage = Stage::Send; } cx.notify(); }); } }).detach();
@@ -193,7 +248,9 @@ impl Be {
         cx.spawn_in(window, async move |be, cx| {
             let r = rx.recv().await.unwrap_or(Err(String::new()));
             let _ = be.update_in(cx, |be, w, cx| {
-                let Some(n) = be.media.jobs.iter().position(|j| j.id == id) else { return };
+                be.media.running.remove(&id);
+                if be.media.video == Some(id) { be.media.video = None; }
+                let Some(n) = be.media.jobs.iter().position(|j| j.id == id) else { be.start_jobs(w, cx); return };
                 match r {
                     Ok(v) => {
                         let j = be.media.jobs.remove(n);
@@ -206,6 +263,7 @@ impl Be {
                     Err(e) if e.is_empty() => { be.media.jobs.remove(n); }
                     Err(e) => be.media.jobs[n].stage = Stage::Bad(e),
                 }
+                be.start_jobs(w, cx);
                 cx.notify();
             });
         }).detach();
@@ -219,12 +277,12 @@ impl Be {
         Some(col().gap(px(5.)).children(l.into_iter().map(|j| {
             let id = j.id;
             let p = j.tell.part();
-            let (words, bad) = match &j.stage { Stage::Prepare => (if p > 0. { t(format!("Shrinking {:.0}%", p * 100.), format!("Đang nén {:.0}%", p * 100.)) } else { t("Getting it ready", "Đang chuẩn bị").into() }, false), Stage::Send => (format!("{:.0}%", p * 100.), false), Stage::Bad(e) => (e.clone(), true) };
+            let (words, bad) = match &j.stage { Stage::Queued => (t("Queued", "Đang chờ").into(), false), Stage::Prepare => (if p > 0. { t(format!("Shrinking {:.0}%", p * 100.), format!("Đang nén {:.0}%", p * 100.)) } else { t("Getting it ready", "Đang chuẩn bị").into() }, false), Stage::Send => (format!("{:.0}%", p * 100.), false), Stage::Bad(e) => (e.clone(), true) };
             col().gap(px(6.)).px(px(11.)).py(px(8.)).rounded(px(9.)).border_1().border_color(if bad { c.bad } else { c.line }).bg(c.bg2)
                 .child(row().gap(px(8.)).child(div().text_color(if bad { c.bad } else { c.ink3 }).child(ic(if bad { Icon::WARNING_CIRCLE } else { Icon::UPLOAD_SIMPLE }, 15.))).child(line(j.name.clone()).flex_1()).child(div().flex_none().max_w(relative(0.6)).text_size(px(12.)).text_color(if bad { c.bad } else { c.ink3 }).child(words))
-                    .when(bad, |d| d.child(icon_btn(("again", 0u64 + j.name.len() as u64), Icon::ARROW_CLOCKWISE, t("Try again", "Thử lại"), "").on_click(cx.listener(move |be, _, w, cx| be.run_job(id, w, cx)))))
-                    .child(icon_btn(crate::issues::id2("jx", id), Icon::X, t("Stop", "Dừng"), "").on_click(cx.listener(move |be, _, _, cx| { if let Some(j) = be.media.jobs.iter().find(|j| j.id == id) { j.tell.stop.store(true, Relaxed); } be.media.jobs.retain(|j| j.id != id); cx.notify(); }))))
-                .when(!bad, |d| d.child(div().h(px(3.)).rounded_full().bg(c.bg3).child(div().h_full().rounded_full().bg(c.water).w(relative(p.clamp(0.02, 1.))))))
+                    .when(bad, |d| d.child(icon_btn(crate::issues::id2("again", id), Icon::ARROW_CLOCKWISE, t("Try again", "Thử lại"), "").on_click(cx.listener(move |be, _, w, cx| { if let Some(j) = be.media.jobs.iter_mut().find(|j| j.id == id) { j.stage = Stage::Queued; } be.start_jobs(w, cx); }))))
+                    .child(icon_btn(crate::issues::id2("jx", id), Icon::X, t("Stop", "Dừng"), "").on_click(cx.listener(move |be, _, w, cx| { if let Some(j) = be.media.jobs.iter().find(|j| j.id == id) { j.tell.stop.store(true, Relaxed); } be.media.jobs.retain(|j| j.id != id); be.start_jobs(w, cx); cx.notify(); }))))
+                .when(!bad && j.stage != Stage::Queued, |d| d.child(div().h(px(3.)).rounded_full().bg(c.bg3).child(div().h_full().rounded_full().bg(c.water).w(relative(p.clamp(0.02, 1.))))))
         })))
     }
 
@@ -253,10 +311,11 @@ impl Be {
         let t2 = to.clone();
         let rx = io::run(move || -> Result<(), String> {
             let d = match std::fs::read(&have) { Ok(d) if !d.is_empty() => d, _ => h.bytes(&format!("api/files/{id}"), MAX_FILE + 1, &|n| tell.sent.store(n, Relaxed)).map_err(|e| e.text())? };
+            if tell.stop.load(Relaxed) { return Err(String::new()); }
             std::fs::create_dir_all(t2.parent().unwrap_or(&t2)).and_then(|_| std::fs::write(&t2, &d)).map_err(|_| t("The file could not be saved on this computer", "Không lưu được file vào máy này").to_string())
         });
         cx.spawn(async move |be, cx| loop { cx.background_executor().timer(std::time::Duration::from_millis(150)).await; if !be.update(cx, |be, cx| { cx.notify(); be.media.opening.contains_key(&id) }).unwrap_or(false) { break; } }).detach();
-        cx.spawn_in(window, async move |be, cx| { let r = rx.recv().await.unwrap_or(Err(String::new())); let _ = be.update_in(cx, |be, w, cx| { be.media.opening.remove(&id); match r { Ok(()) => then(be, to, w, cx), Err(e) => be.bad(e, cx) } cx.notify(); }); }).detach();
+        cx.spawn_in(window, async move |be, cx| { let r = rx.recv().await.unwrap_or(Err(String::new())); let _ = be.update_in(cx, |be, w, cx| { if be.media.opening.remove(&id).is_none() { return; } match r { Ok(()) => then(be, to, w, cx), Err(e) if !e.is_empty() => be.bad(e, cx), Err(_) => {} } cx.notify(); }); }).detach();
     }
     /// A file inside a text or a list of files.
     pub fn file_view(&self, id: Id, name: &str, gallery: &[Id], fit: Fit, cx: &mut Context<Self>) -> AnyElement {
@@ -293,3 +352,25 @@ impl Be {
 fn risky(n: &str) -> bool { ["exe", "msi", "bat", "cmd", "com", "scr", "ps1", "vbs", "js", "jse", "wsf", "hta", "lnk", "reg", "jar", "sh", "desktop", "appimage", "run", "deb", "rpm", "py", "url", "cpl", "msc", "pif", "chm", "xll", "docm", "xlsm", "iso", "img", "vhd"].contains(&n.rsplit('.').next().unwrap_or("").to_lowercase().as_str()) || !n.contains('.') }
 #[cfg(test)]
 mod tests { #[test] fn programs_are_never_started() { for n in ["a.EXE", "b.lnk", "noext", "run.sh", "x.pdf.exe"] { assert!(super::risky(n), "{n}"); } for n in ["a.pdf", "b.mp4", "c.docx", "d.png"] { assert!(!super::risky(n), "{n}"); } } }
+
+#[cfg(test)]
+mod audit_tests {
+    use core::prelude::v1::test;
+    use super::*;
+    fn queued(name: &str) -> Job { Job { id: Id::new(),thumb: Id::new(),name:name.into(),stage:Stage::Queued,tell:Arc::default(),issue:None,room:None,from:From::Data(name.into(),Arc::new(vec![])),into:None,draft:false,spot:None } }
+    #[test]
+    fn upload_queue_has_two_slots_and_does_not_start_two_videos() {
+        let mut m=Media::default();
+        m.jobs=vec![queued("a.mp4"),queued("b.mp4"),queued("doc.txt"),queued("photo.png")];
+        let first=m.jobs[0].id;let second=m.jobs[1].id;let doc=m.jobs[2].id;
+        assert_eq!(m.next(),Some(first));
+        m.running.insert(first);m.video=Some(first);m.jobs[0].stage=Stage::Prepare;
+        assert_eq!(m.next(),Some(doc));
+        m.running.insert(doc);m.jobs[2].stage=Stage::Send;
+        assert_eq!(m.next(),None);
+        m.running.remove(&first);m.video=None;m.jobs.remove(0);
+        assert_eq!(m.next(),Some(second));
+        m.cancel_all();
+        assert!(m.jobs.is_empty());
+    }
+}

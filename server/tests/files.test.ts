@@ -19,7 +19,7 @@ describe("files", () => {
     const g = await an.raw("GET", "files/" + r.id);
     expect(Buffer.compare(Buffer.from(await g.arrayBuffer()), b)).toBe(0);
     expect(g.headers.get("content-disposition")).toMatch(/^attachment;.*filename\*=UTF-8''Phim%20c%C3%A2u/);
-    expect(g.headers.get("cache-control")).toContain("immutable");
+    expect(g.headers.get("cache-control")).toContain("must-revalidate"); expect(g.headers.get("vary")).toContain("Authorization");
     for (const [h, a, z] of [["bytes=0-0", 0, 0], [`bytes=${CHUNK - 5}-${CHUNK + 5}`, CHUNK - 5, CHUNK + 5], ["bytes=-100", b.length - 100, b.length - 1], [`bytes=${CHUNK * 2}-`, CHUNK * 2, b.length - 1], ["bytes=0-999999999", 0, b.length - 1]] as const) {
       const p = await an.raw("GET", "files/" + r.id, undefined, { range: h });
       expect(p.status).toBe(206); expect(p.headers.get("content-range")).toBe(`bytes ${a}-${z}/${b.length}`);
@@ -33,11 +33,14 @@ describe("files", () => {
     await an.post("files", init); await an.raw("PUT", `files/${id}/0`, new Uint8Array(b.subarray(0, CHUNK)));
     expect((await an.post(`files/${id}/done`)).body.error).toBe("incomplete");
     expect((await an.get(`files/${id}/parts`)).body).toEqual({ ready: false, parts: [[0, CHUNK]] });
+    const { createHash } = await import("node:crypto");
+    expect((await an.get(`files/${id}/parts?hashes=1`)).body).toEqual({ ready: false, hashes: [[0, CHUNK, createHash("sha256").update(b.subarray(0, CHUNK)).digest("hex")]] });
     expect((await an.post("files", init)).status).toBe(200);
     expect((await an.get("files/" + id)).status).toBe(404);
     for (const n of [1, 2]) await an.raw("PUT", `files/${id}/${n}`, new Uint8Array(b.subarray(n * CHUNK, (n + 1) * CHUNK)));
     expect((await an.post(`files/${id}/done`)).status).toBe(200);
     expect((await an.raw("PUT", `files/${id}/1`, new Uint8Array(b.subarray(CHUNK, 2 * CHUNK)))).status).toBe(409);
+    expect((await an.get(`files/${id}/parts?hashes=1`)).body.hashes).toHaveLength(3);
   });
   it("trusts the bytes, not the name", async () => {
     const html = Buffer.from("<script>alert(1)</script>"), r = await up(an, html, { name: "cat.png" });
@@ -92,6 +95,11 @@ describe("files", () => {
     await an.ops(["issue.create", { id: i, title: "ảnh", desc: `![a.png](file:${f.id})` }]);
     const count = async () => (await an.all()).issue.find((x: any) => x.id === i).fileCount;
     expect(await count()).toBe(1);
+    expect((await binh.get("files/" + f.id)).status).toBe(200);
+    await an.ops(["issue.trash", { id: i }]);
+    expect((await binh.get("files/" + f.id)).status).toBe(404);
+    await an.ops(["issue.restore", { id: i }]);
+    expect((await binh.get("files/" + f.id)).status).toBe(200);
     expect((await binh.try(["file.delete", { id: f.id }])).status).toBe(403);
     await an.ops(["file.delete", { id: f.id }]); expect(await count()).toBe(0);
     await an.ops(["file.restore", { id: f.id }]); expect(await count()).toBe(1);

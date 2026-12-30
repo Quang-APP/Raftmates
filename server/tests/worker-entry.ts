@@ -9,6 +9,7 @@ export class Hub extends RealHub {
     const u = new URL(req.url);
     if (u.pathname === "/api/__test/alarm") { await this.alarm(); return new Response("ok"); }
     if (u.pathname === "/api/__test/sql") return Response.json(this.db.all(await req.text()));
+    if (u.pathname === "/api/__test/migrate") { this.db.migrate(); return new Response("ok"); }
     if (u.pathname === "/api/__test/usage") { const r = Response.json(this.db.usage); this.db.usage = { read: 0, written: 0, requests: 0 }; return r; }
     if (u.pathname === "/api/__test/pass") { this.passMost = Number(await req.text()); return new Response("ok"); }
     // What is left of a space that was closed: tables in its object, and pieces of one of its files.

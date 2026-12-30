@@ -3,6 +3,7 @@ name: Verify and package Raftmates
 on:
   push:
     branches: [main]
+    paths-ignore: ['docs/**', 'README.md', 'GUIDE.md', 'CLAUDE.md']
   workflow_dispatch:
 
 permissions:
@@ -15,8 +16,26 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: '0'
+  RAFTMATES_UPDATE_PUBLIC_KEY_HEX: ${{ vars.RAFTMATES_UPDATE_PUBLIC_KEY_HEX }}
 
 jobs:
+  release-needed:
+    runs-on: ubuntu-24.04
+    outputs:
+      needed: ${{ steps.version.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "needed=false" >> "$GITHUB_OUTPUT"
+            echo "Existing v$version: run tests, skip redundant packaging. Bump version to publish changes."
+          else
+            echo "needed=true" >> "$GITHUB_OUTPUT"
+          fi
   verify:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
@@ -50,12 +69,16 @@ jobs:
         timeout-minutes: 30
         working-directory: app
         run: cargo test --workspace --locked --profile fast -j 2 -- --test-threads=1
+      - name: Release manifest crypto test
+        run: python3 -m unittest discover -s app/tools -p test_release_manifest.py -v
       - name: Server and update tests
         timeout-minutes: 8
         working-directory: server
         run: npm test
 
   package:
+    needs: release-needed
+    if: needs.release-needed.outputs.needed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -77,9 +100,26 @@ jobs:
             rustup run "$toolchain" rustc --version
             x86_64-w64-mingw32-ld --version
           else
+            sudo apt-get install -y xvfb xauth xdotool x11-utils imagemagick mesa-vulkan-drivers
             rustup update stable
             rustup default stable
           fi
+      - name: Compiler cache identity
+        id: rust
+        shell: bash
+        run: |
+          if [[ "${{ matrix.platform }}" == windows ]]; then rust=$(rustup run "$(sh app/win.sh --toolchain)" rustc --version); else rust=$(rustc --version); fi
+          echo "version=$(printf '%s' "$rust" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            app/target/release
+            app/target-win/x86_64-pc-windows-gnu/release
+          key: raftmates-package-${{ runner.os }}-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('app/Cargo.lock', 'app/**/Cargo.toml', 'app/vendor/**', 'app/.cargo/config.toml', 'app/win.sh') }}-${{ github.sha }}
+          restore-keys: raftmates-package-${{ runner.os }}-${{ matrix.platform }}-${{ steps.rust.outputs.version }}-${{ hashFiles('app/Cargo.lock', 'app/**/Cargo.toml', 'app/vendor/**', 'app/.cargo/config.toml', 'app/win.sh') }}-
       - name: Build the existing installer format
         run: bash app/tools/release.sh "${{ matrix.platform }}"
       - name: Verify Linux archive
@@ -98,6 +138,16 @@ jobs:
           file "$tmp/raftmates/raftmates"
           ldd "$tmp/raftmates/raftmates" | tee "$tmp/deps"
           ! grep -q "not found" "$tmp/deps"
+      - name: Run the installed Linux application under X11
+        if: matrix.platform == 'linux'
+        run: |
+          bash app/tools/verify_linux_startup.sh server/site/download/raftmates-linux-x86_64.tar.gz "$RUNNER_TEMP/linux-native"
+      - uses: actions/upload-artifact@v4
+        if: matrix.platform == 'linux'
+        with:
+          name: linux-native-validation
+          path: ${{ runner.temp }}/linux-native
+          if-no-files-found: error
       - name: Verify Windows executable and installer
         if: matrix.platform == 'windows'
         run: |
@@ -162,23 +212,18 @@ jobs:
           pattern: raftmates-*
           merge-multiple: true
           path: release
+      - name: Sign the installer manifest
+        env:
+          RAFTMATES_UPDATE_PRIVATE_KEY: ${{ secrets.RAFTMATES_UPDATE_PRIVATE_KEY }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
+          python3 app/tools/release_manifest.py release "$version" --sign
       - name: Assemble and verify update bundle
         shell: bash
         run: |
           set -euo pipefail
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' app/Cargo.toml | head -1)
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          export VERSION="$version"
-          python3 - <<'PY'
-          import json, os, pathlib
-          root = pathlib.Path("release")
-          update = {"version": os.environ["VERSION"]}
-          for platform, file in (("windows", "Raftmates-Setup.exe"), ("linux", "raftmates-linux-x86_64.tar.gz")):
-              size = (root / file).stat().st_size
-              assert 0 < size < 25 * 1024 * 1024, (file, size)
-              update[platform] = {"file": file, "size": size}
-          (root / "latest.json").write_text(json.dumps(update, indent=2) + "\n")
-          PY
           git config user.name "Raftmates release"
           git config user.email "raftmates@example.invalid"
           # Checkout points to the exact tested source; the installer commit is separate and is never pushed.

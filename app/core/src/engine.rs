@@ -27,6 +27,8 @@ pub struct Sits { pub u: Id, pub leg: String, #[serde(default)] pub f: String }
 pub struct Calling { pub room: Id, pub at: i64, pub by: Id, pub who: Vec<Sits> }
 #[derive(Clone, Serialize, Deserialize)]
 struct Saved { url: String, me: Id, key: Vec<u8> }
+#[derive(Clone, Serialize, Deserialize)]
+struct OutboxOwner { url: String, me: Id }
 /// Someone else saved the same description first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conflict { pub issue: Id, pub mine: String, pub version: i64, pub user: Option<Id> }
@@ -103,6 +105,7 @@ pub struct Engine {
     tries: u32,
     sending: bool,
     resend: bool,
+    resyncing: bool,
     saving: bool,
     build: Option<String>,
     place: (Option<Id>, bool),
@@ -118,16 +121,23 @@ impl Engine {
     pub fn open(dir: PathBuf) -> (Engine, Receiver<Event>) {
         let (tx, rx) = async_channel::unbounded();
         let mut e = Engine {
-            store: Store::default(), phase: Phase::Out, net: Net::Connecting, people: vec![], calls: vec![], pass: None, seat: None, loading: vec![], paging: vec![], http: None, dir, writer: disk::Writer::new(), tx, socket: None, turn: 0, line: 0, tries: 0, sending: false, resend: false,
+            store: Store::default(), phase: Phase::Out, net: Net::Connecting, people: vec![], calls: vec![], pass: None, seat: None, loading: vec![], paging: vec![], http: None, dir, writer: disk::Writer::new(), tx, socket: None, turn: 0, line: 0, tries: 0, sending: false, resend: false, resyncing: false,
             saving: false, build: None, place: (None, false), waiters: vec![], undo: vec![], redo: vec![], alone: false,
         };
+        let owner = disk::load::<OutboxOwner>(&e.dir.join("outbox-owner.json"));
         if let Some(s) = disk::load::<Saved>(&e.dir.join("session.json")) && let Some(key) = disk::unseal(&s.key).and_then(|k| String::from_utf8(k).ok()) {
             e.http = Some(Http::new(&s.url, Some(key)));
-            let pending: Vec<Pending> = disk::load(&e.dir.join("outbox.json")).unwrap_or_default();
+            let pending: Vec<Pending> = if owner.as_ref().is_none_or(|o| o.me == s.me && o.url == s.url) { disk::load(&e.dir.join("outbox.json")).unwrap_or_default() } else { vec![] };
             match disk::load::<Cache>(&e.dir.join("cache.json")) {
                 Some(c) if c.v == crate::store::CACHE_VERSION && c.me == s.me => { e.store = Store::from_cache(c, pending); e.phase = Phase::Ready; }
                 _ => { e.store.me = Some(s.me); e.store.pending = pending; e.phase = Phase::Loading; }
             }
+        } else if let Some(o) = owner {
+            // Expired/revoked session: the outbox belongs to its original account even after a restart.
+            // Never show or send it before that exact account signs in again.
+            e.http = Some(Http::new(&o.url, None));
+            e.store.me = Some(o.me);
+            e.store.pending = disk::load(&e.dir.join("outbox.json")).unwrap_or_default();
         }
         (e, rx)
     }
@@ -165,21 +175,22 @@ impl Engine {
     fn forget(&mut self) {
         self.turn += 1;
         self.line += 1;
-        (self.socket, self.http, self.sending, self.resend, self.build, self.tries) = (None, None, false, false, None, 0);
+        (self.socket, self.http, self.sending, self.resend, self.resyncing, self.build, self.tries) = (None, None, false, false, false, None, 0);
         self.store = self.store.emptied();
         (self.phase, self.net) = (Phase::Out, Net::Connecting);
         self.people.clear(); self.calls.clear(); self.seat = None; self.loading.clear(); self.paging.clear(); self.undo.clear(); self.redo.clear();
         for (_, w) in self.waiters.drain(..) { let _ = w.try_send(Err(ApiError::new(401, "signed_out"))); }
-        for f in ["session.json", "cache.json", "outbox.json", "drafts.json", "links.json", "files"] { self.writer.remove(self.dir.join(f)); }
+        for f in ["session.json", "cache.json", "outbox.json", "outbox-owner.json", "drafts.json", "links.json", "files"] { self.writer.remove(self.dir.join(f)); }
     }
     /// The server no longer knows this session. Unsent changes stay on disk for the same person's next sign-in.
     fn locked_out(&mut self) -> Vec<Notice> {
         if self.phase == Phase::Out { return vec![]; }
         self.turn += 1; self.line += 1;
-        (self.socket, self.sending, self.resend) = (None, false, false);
+        (self.socket, self.sending, self.resend, self.resyncing) = (None, false, false, false);
         if let Some(h) = &mut self.http { h.token = None; }
         self.phase = Phase::Out;
         self.people.clear(); self.calls.clear(); self.seat = None; self.loading.clear(); self.paging.clear();
+        self.save_outbox();
         self.writer.remove(self.dir.join("session.json"));
         self.save_now();
         vec![Notice::SignedOut]
@@ -233,7 +244,15 @@ impl Engine {
         self.place = (issue, edit);
         if self.net == Net::Online && let Some(s) = &self.socket { s.send(json!({"t": "at", "issue": issue, "edit": edit}).to_string()); }
     }
-    fn resync(&mut self) { let turn = self.turn; self.job(move |a| Event::Full(turn, a), |h| h.get("bootstrap")); }
+    fn resync(&mut self) { if self.resyncing { return; } self.resyncing = true; let turn = self.turn; self.job(move |a| Event::Full(turn, a), |h| h.get("bootstrap")); }
+    fn bad_sync(&mut self) { self.net = Net::Connecting; self.resync(); }
+    fn changes(v: &Value) -> Option<(i64, Vec<Change>)> {
+        let seq = v.get("seq")?.as_i64().filter(|n| *n >= 0)?;
+        let raw = v.get("changes")?.as_array()?;
+        if raw.iter().any(|c| c.get("v").is_none()) { return None; }
+        let changes: Vec<Change> = serde_json::from_value(v["changes"].clone()).ok()?;
+        Store::valid_changes(&changes).then_some((seq, changes))
+    }
     fn online(&mut self) { self.tries = 0; if self.net != Net::Online { self.net = Net::Online; self.store.fresh.clear(); if let Some(i) = self.place.0 { self.load(i, true); self.look_in(i); } } for (r, n) in self.store.marks() { self.tell_read(r, n); } self.flush(); }
 
     pub fn handle(&mut self, e: Event) -> Vec<Notice> {
@@ -248,20 +267,31 @@ impl Engine {
                 Err(e) if e.status == 404 && e.code == "gone" => self.locked_out(),
                 Err(e) => { self.net = if e.code == "quota" { Net::Quota } else { Net::Offline }; self.tries += 1; self.check_later(); vec![] }
             },
-            Event::Full(u, a) if u == turn => match a {
-                Ok(v) => {
-                    let me = v["me"].as_str().and_then(Id::parse);
-                    if let (Some(full), Some(seq)) = (v["full"].as_object(), v["seq"].as_i64()) { self.store.reset(me, seq, full); self.phase = Phase::Ready; self.loading.clear(); self.paging.clear(); self.online(); self.save(); if let Some(i) = self.place.0 { self.load(i, true); } }
-                    vec![]
+            Event::Full(u, a) if u == turn => {
+                self.resyncing = false;
+                match a {
+                    Ok(v) => {
+                        let me = v["me"].as_str().and_then(Id::parse);
+                        if let (Some(me), Some(full), Some(seq)) = (me, v["full"].as_object(), v["seq"].as_i64().filter(|n| *n >= 0)) && Store::valid_full(full) {
+                            self.store.reset(Some(me), seq, full); self.phase = Phase::Ready; self.loading.clear(); self.paging.clear(); self.online(); self.save();
+                            // Changes received while bootstrap was in flight are obtained from the new cursor.
+                            self.hello(); if self.socket.is_none() { self.connect(); }
+                            if let Some(i) = self.place.0 { self.load(i, true); }
+                        } else {
+                            self.net = Net::Connecting; self.socket = None; self.line += 1; self.tries += 1; self.check_later();
+                            return vec![Notice::Say { text: t("The server sent an invalid sync response. Kept your local changes.", "Máy chủ gửi dữ liệu đồng bộ không hợp lệ. Các thay đổi trên máy vẫn được giữ.").into(), bad: true, undo: false }];
+                        }
+                        vec![]
+                    }
+                    Err(e) if e.status == 401 || e.status == 404 && e.code == "gone" => self.locked_out(),
+                    Err(e) => { if e.code == "quota" { self.net = Net::Quota; } else if e.offline() { self.net = Net::Offline; } self.socket = None; self.line += 1; self.tries += 1; self.check_later(); vec![] }
                 }
-                Err(e) if e.status == 401 || e.status == 404 && e.code == "gone" => self.locked_out(),
-                Err(e) => { if e.code == "quota" { self.net = Net::Quota; } else if e.offline() { self.net = Net::Offline; } self.socket = None; self.line += 1; self.tries += 1; self.check_later(); vec![] }
             },
             Event::Sent(u, id, a) if u == turn => self.sent(id, a),
             Event::Details(u, id, a) if u == turn => {
                 self.loading.retain(|x| *x != id);
                 match a {
-                    Ok(v) => { let ch: Vec<Change> = serde_json::from_value(v["changes"].clone()).unwrap_or_default(); self.store.load_details(id, v["seq"].as_i64().unwrap_or(0), &ch); self.save(); let mut out = vec![]; self.texts(&ch, None, &mut out); out }
+                    Ok(v) => { let Some((seq, ch)) = Self::changes(&v) else { self.bad_sync(); return vec![] }; self.store.load_details(id, seq, &ch); self.save(); let mut out = vec![]; self.texts(&ch, None, &mut out); out }
                     Err(e) if e.status == 401 => self.locked_out(),
                     Err(_) => { self.store.rev += 1; vec![] }
                 }
@@ -269,7 +299,7 @@ impl Engine {
             Event::Page(u, id, want, a) if u == turn => {
                 self.paging.retain(|x| *x != (id, want));
                 match a {
-                    Ok(v) => { let ch: Vec<Change> = serde_json::from_value(v["changes"].clone()).unwrap_or_default(); self.store.load_page(id, want, v["seq"].as_i64().unwrap_or(0), &ch, v["start"].as_bool().unwrap_or(false), v["end"].as_bool().unwrap_or(false)); self.save(); vec![Notice::Talk { room: id, want, ok: true }] }
+                    Ok(v) => { let Some((seq, ch)) = Self::changes(&v) else { self.bad_sync(); return vec![Notice::Talk { room: id, want, ok: false }] }; self.store.load_page(id, want, seq, &ch, v["start"].as_bool().unwrap_or(false), v["end"].as_bool().unwrap_or(false)); self.save(); vec![Notice::Talk { room: id, want, ok: true }] }
                     Err(e) if e.status == 401 => self.locked_out(),
                     Err(_) => { self.store.rev += 1; vec![Notice::Talk { room: id, want, ok: false }] }
                 }
@@ -304,8 +334,8 @@ impl Engine {
                 }
                 match m["t"].as_str() {
                     Some("delta") => {
-                        let seq = m["seq"].as_i64().unwrap_or(0);
-                        let ch: Vec<Change> = serde_json::from_value(m["changes"].clone()).unwrap_or_default();
+                        if self.resyncing { return out; }
+                        let Some((seq, ch)) = Self::changes(&m) else { self.bad_sync(); return out };
                         let hello = m["hello"].as_bool().unwrap_or(false);
                         // The very first connection has nothing to add to.
                         if hello && self.phase == Phase::Loading { self.resync(); return out; }
@@ -384,13 +414,17 @@ impl Engine {
     /// Shows the change now and sends it as soon as possible, also after a restart.
     pub fn mutate(&mut self, ops: Vec<Op>, patches: Vec<Patch>) -> Id {
         let id = Id::new();
-        self.store.push(Pending { id, ops, patches, at: date::now(), tries: 0 });
+        self.store.push(Pending { id, ops, patches, at: date::now(), tries: 0, paused: false });
         self.save_outbox();
         self.flush();
         id
     }
     /// For forms that must know whether it worked. Without a connection it fails instead of waiting.
-    pub fn mutate_now(&mut self, ops: Vec<Op>, patches: Vec<Patch>) -> Reply<Result<(), ApiError>> { let (tx, rx) = async_channel::bounded(1); let id = self.mutate(ops, patches); self.waiters.push((id, tx)); rx }
+    pub fn mutate_now(&mut self, ops: Vec<Op>, patches: Vec<Patch>) -> Reply<Result<(), ApiError>> {
+        let (tx, rx) = async_channel::bounded(1);
+        if self.outbox_paused() { let _ = tx.try_send(Err(ApiError::new(503, "outbox_paused"))); return rx; }
+        let id = self.mutate(ops, patches); self.waiters.push((id, tx)); rx
+    }
     pub fn step_now(&mut self, s: Step) -> Reply<Result<(), ApiError>> { self.mutate_now(s.ops, s.patches) }
     /// Does it, and remembers the way back.
     pub fn step(&mut self, s: Step) {
@@ -407,10 +441,16 @@ impl Engine {
     }
     pub fn redo(&mut self) -> Option<String> { let s = self.redo.pop()?; for (o, p) in split(&s.ops, &s.patches) { self.mutate(o, p); } let l = s.label.clone(); self.undo.push(s); Some(l) }
     pub fn unsent(&self) -> usize { self.store.pending.len() }
+    pub fn outbox_paused(&self) -> bool { self.store.pending.first().is_some_and(|p| p.paused) }
+    /// Resume the same idempotent operation, never a duplicate with a new ID.
+    pub fn retry_outbox(&mut self) {
+        if let Some(p) = self.store.pending.first_mut() { p.paused = false; p.tries = 0; }
+        self.resend = false; self.save_outbox(); self.wake();
+    }
 
     fn flush(&mut self) {
         if self.sending || self.resend || self.alone || self.phase == Phase::Out || self.http.is_none() { return; }
-        let Some(p) = self.store.pending.first() else { return };
+        let Some(p) = self.store.pending.first().filter(|p| !p.paused) else { return };
         self.sending = true;
         let (turn, id, body) = (self.turn, p.id, json!({"id": p.id, "ops": p.ops}));
         self.job(move |a| Event::Sent(turn, id, a), move |h| h.post("m", &body));
@@ -419,10 +459,12 @@ impl Engine {
     fn sent(&mut self, id: Id, a: Answer) -> Vec<Notice> {
         self.sending = false;
         let mut out = vec![];
+        if self.store.pending.first().is_none_or(|p| p.id != id) { self.flush(); return out; }
+        // HTTP 200 is not an acknowledgement unless the complete response is readable.
+        let a = a.and_then(|v| Self::changes(&v).map(|(seq, ch)| (v, seq, ch)).ok_or_else(|| ApiError::new(502, "server")));
         match a {
-            Ok(v) => {
-                let ch: Vec<Change> = serde_json::from_value(v["changes"].clone()).unwrap_or_default();
-                self.store.apply(v["seq"].as_i64().unwrap_or(0), &ch);
+            Ok((v, seq, ch)) => {
+                self.store.apply(seq, &ch);
                 // The answer to the first try was lost: ask for what it changed before letting go of my copy.
                 let again = v["repeat"].as_bool().unwrap_or(false);
                 if again { self.hello(); }
@@ -443,11 +485,16 @@ impl Engine {
             Err(e) if e.status == 401 => return self.locked_out(),
             Err(e) if e.passing() => {
                 if e.code == "quota" { self.net = Net::Quota; } else if e.offline() && self.net == Net::Online { self.net = Net::Offline; }
-                let tries = self.store.pending.first_mut().map_or(0, |p| { p.tries += 1; p.tries });
+                let tries = self.store.pending.first_mut().map_or(0, |p| { p.tries = p.tries.saturating_add(1); p.tries });
                 let waited = self.waiters.iter().any(|w| w.0 == id);
-                // Something the server keeps choking on must not hold up the rest for ever.
-                if waited && e.offline() || e.code == "server" && tries >= 6 { self.store.drop_pending(id); if !self.settle(id, Err(e.clone())) { out.push(Notice::Say { text: e.text(), bad: true, undo: false }); } }
-                else { self.resend = true; let turn = self.turn; self.later((1000u64 << tries.min(6)).min(60_000), Event::SendAgain(turn)); }
+                // Keep ordered optimistic mutations and their original IDs. The server may have applied an operation whose reply was lost.
+                if e.code == "server" && tries >= 6 || waited && e.offline() {
+                    if let Some(p) = self.store.pending.first_mut() { p.paused = true; }
+                    for (_, w) in self.waiters.drain(..) { let _ = w.try_send(Err(ApiError::new(503, "outbox_queued"))); }
+                    out.push(Notice::Say { text: t("Sending paused. Changes are kept; retry from the sync banner.", "Đã tạm dừng gửi. Các thay đổi vẫn được giữ; thử lại từ thanh đồng bộ.").into(), bad: true, undo: false });
+                } else {
+                    self.resend = true; let turn = self.turn; if !self.alone { self.later((1000u64 << tries.min(6)).min(60_000), Event::SendAgain(turn)); }
+                }
             }
             Err(e) => {
                 let p = self.store.drop_pending(id);
@@ -469,7 +516,12 @@ impl Engine {
     fn save_outbox(&self) {
         if self.alone { return; }
         let p = self.dir.join("outbox.json");
-        if self.store.pending.is_empty() { self.writer.remove(p); } else { self.writer.save(p, &self.store.pending); }
+        let owner = self.dir.join("outbox-owner.json");
+        if self.store.pending.is_empty() { self.writer.remove(p); self.writer.remove(owner); }
+        else {
+            if let (Some(me), Some(h)) = (self.store.me, self.http.as_ref()) { self.writer.save(owner, &OutboxOwner { url: h.url.clone(), me }); }
+            self.writer.save(p, &self.store.pending);
+        }
     }
     fn save(&mut self) { if !self.saving && !self.alone { self.saving = true; self.later(1500, Event::Save(self.turn)); } }
     /// The rows are shared, not copied, so handing them to the writer takes no time.
@@ -499,3 +551,45 @@ fn split(ops: &[Op], patches: &[Patch]) -> Vec<(Vec<Op>, Vec<Patch>)> {
 }
 /// For sending things that are not operations.
 pub fn no_body() -> Value { Value::Object(Map::new()) }
+
+#[cfg(test)]
+mod audit_tests {
+    use super::*;
+    #[test]
+    fn locked_out_changes_survive_restart_for_same_account_only() {
+        let dir = std::env::temp_dir().join(format!("raftmates-outbox-audit-{}", Id::new()));
+        let me=Id::new(); let url="https://test.invalid"; let (mut e, _)=Engine::open(dir.clone());
+        e.phase=Phase::Out; e.http=Some(Http::new(url,Some("synthetic".into()))); e.store.me=Some(me);
+        let id=e.mutate(vec![Op{op:"message.send".into(),args:json!({"body":"kept"})}],vec![]);
+        e.phase=Phase::Ready; e.locked_out();e.close();drop(e);
+        let (mut e,_)=Engine::open(dir.clone()); e.alone=true;
+        assert_eq!(e.phase, Phase::Out); assert_eq!(e.store.pending[0].id,id);
+        e.signed_in(url,&json!({"me":me,"token":"synthetic"})).unwrap();
+        assert_eq!(e.store.pending[0].id,id);
+        e.signed_in(url,&json!({"me":Id::new(),"token":"different"})).unwrap();
+        assert!(e.store.pending.is_empty());e.close();let _=std::fs::remove_dir_all(dir);
+    }
+    #[test]
+    fn malformed_sync_and_rejected_reply_never_consume_local_work() {
+        let (mut e, _) = Engine::open(std::env::temp_dir().join(format!("raftmates-sync-audit-{}", Id::new())));
+        e.alone = true; e.phase = Phase::Ready; e.store.cursor = 42;
+        let id = e.mutate(vec![Op { op: "message.send".into(), args: json!({"roomId": Id::new(), "body":"unsent text"}) }], vec![]);
+        let ev = e.told(json!({"t":"delta","seq":99,"changes":[{"m":"issue","id":Id::new(),"v":{"id":"not an id"}}]}).to_string());
+        e.handle(ev);
+        assert_eq!(e.store.cursor, 42);
+        assert!(e.resyncing);
+        e.sent(id, Ok(json!({"seq": 99, "changes": "malformed"})));
+        assert_eq!(e.store.pending[0].id, id);
+        for _ in 0..5 { e.sent(id, Err(ApiError::new(500, "server"))); }
+        assert!(e.outbox_paused());
+        assert_eq!(e.store.pending[0].ops[0].args["body"], "unsent text");
+        let saved = serde_json::to_vec(&e.store.pending).unwrap();
+        let pending: Vec<Pending> = serde_json::from_slice(&saved).unwrap();
+        assert!(pending[0].paused);
+        e.retry_outbox();
+        assert!(!e.outbox_paused());
+        assert_eq!(e.store.pending[0].id, id);
+        e.sent(id, Ok(json!({"seq":99,"changes":[]})));
+        assert!(e.store.pending.is_empty());
+    }
+}

@@ -160,6 +160,13 @@ test("an agent sends the picture a person pasted, and looks at one", async () =>
     const up = await ask(m, "upload_file", { name: "lỗi [đăng nhập].png" }), f = sh(up.run, "anh dan.png");
     expect(f).toMatchObject({ type: "image/png" }); expect(f.markdown).toBe(`![lỗi \\[đăng nhập\\].png](file:${f.file})`);
     expect(sh(up.run, "anh dan.png").error).toBe("gone"); // once only
+    const race = (await ask(m, "upload_file", { name: "race.txt" })).run.split(" ").at(-1);
+    const first = "winner one", second = "winner two, different size";
+    const results = await Promise.all([first, second].map((body) => fetch(race, { method: "PUT", body })));
+    expect(results.map((r) => r.status).sort()).toEqual([200, 404]);
+    const winner = results.findIndex((r) => r.ok), uploaded = await results[winner].json() as any;
+    expect((await an.get("files/" + uploaded.file)).body).toBe([first, second][winner]);
+
     const i = await ask(m, "create_issue", { title: "Ảnh trong mô tả", description: `Màn hình lỗi:\n\n${f.markdown}` }), w = await ask(m, "get_issue", { issue: i.ref });
     expect(w.description).toContain(`(file:${f.file})`); expect(w.files).toEqual([{ id: f.file, name: "lỗi [đăng nhập].png", type: "image/png", bytes: png.length }]);
     const id = (await an.all()).issue.find((x: any) => `BE-${x.number}` === i.ref).id, meta = (await an.get("issue/" + id)).body.changes.find((x: any) => x.m === "file" && x.v.id === f.file).v; expect(meta).toMatchObject({ kind: "image", width: 640, height: 400, ready: true });

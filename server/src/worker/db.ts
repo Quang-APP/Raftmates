@@ -113,6 +113,19 @@ const MIGRATIONS: ((sql: SqlStorage) => void)[] = [
     sql.exec(`CREATE TABLE IF NOT EXISTS visit (sid TEXT PRIMARY KEY, home TEXT NOT NULL, uid TEXT NOT NULL, from_ TEXT NOT NULL) WITHOUT ROWID`);
     sql.exec(`CREATE TABLE IF NOT EXISTS space (id TEXT PRIMARY KEY, by_ TEXT NOT NULL, at INTEGER NOT NULL, used INTEGER NOT NULL, day TEXT NOT NULL, passed INTEGER NOT NULL) WITHOUT ROWID`);
   },
+  // 1.8.4: exact attachment/thumbnail references. Backfill from the authoritative message rows.
+  (sql) => {
+    sql.exec(`CREATE TABLE chatFile (fileId TEXT NOT NULL, messageId TEXT NOT NULL, roomId TEXT NOT NULL, PRIMARY KEY(fileId,messageId)) WITHOUT ROWID`);
+    sql.exec(`CREATE INDEX chatFile_message ON chatFile(messageId)`);
+    sql.exec(`CREATE INDEX chatFile_room ON chatFile(roomId)`);
+    const refs = (row: string) => `SELECT json_extract(j.value,'$.id'), ${row}.id, ${row}.roomId FROM json_each(${row}.files) j WHERE ${row}.deletedAt IS NULL AND json_type(j.value,'$.id')='text'
+      UNION SELECT json_extract(j.value,'$.thumbId'), ${row}.id, ${row}.roomId FROM json_each(${row}.files) j WHERE ${row}.deletedAt IS NULL AND json_type(j.value,'$.thumbId')='text'`;
+    sql.exec(`INSERT OR IGNORE INTO chatFile SELECT json_extract(j.value,'$.id'), m.id,m.roomId FROM message m,json_each(m.files) j WHERE m.deletedAt IS NULL AND json_type(j.value,'$.id')='text'`);
+    sql.exec(`INSERT OR IGNORE INTO chatFile SELECT json_extract(j.value,'$.thumbId'), m.id,m.roomId FROM message m,json_each(m.files) j WHERE m.deletedAt IS NULL AND json_type(j.value,'$.thumbId')='text'`);
+    sql.exec(`CREATE TRIGGER chatFile_insert AFTER INSERT ON message BEGIN DELETE FROM chatFile WHERE messageId=NEW.id; INSERT OR IGNORE INTO chatFile ${refs("NEW")}; END`);
+    sql.exec(`CREATE TRIGGER chatFile_update AFTER UPDATE OF files,deletedAt,roomId ON message BEGIN DELETE FROM chatFile WHERE messageId=NEW.id; INSERT OR IGNORE INTO chatFile ${refs("NEW")}; END`);
+    sql.exec(`CREATE TRIGGER chatFile_delete AFTER DELETE ON message BEGIN DELETE FROM chatFile WHERE messageId=OLD.id; END`);
+  },
 ];
 
 /** Takes out what others keep to themselves: who chose what where nobody should know, and how loud somebody wants a room. */
@@ -241,8 +254,25 @@ export class Db {
     if (m === "view") return v.shared || v.ownerId === userId;
     if (m === "room") return !v.memberIds || v.memberIds.includes(userId);
     if (m === "message" || m === "seat") return this.inRoom(v.roomId, userId);
-    if (m === "file") return !v.issueId || this.inRoom(v.issueId, userId);
+    if (m === "file") return this.fileVisible(v, userId);
     return true;
+  }
+  /** The actual messages that still reference a file, including forwarded files and thumbnails. */
+  fileRooms(id: string): string[] {
+    return this.all<{ roomId: string }>(`SELECT DISTINCT roomId FROM chatFile WHERE fileId=?`, id).map((r) => r.roomId);
+  }
+  /** Attachment visibility is never inferred from a shared-files marker or an unclaimed draft. */
+  fileVisible(f: Models["file"], userId: string, agent = false, bytes = false): boolean {
+    const parent = f.issueId && f.issueId !== "shared-files" ? this.get("issue", f.issueId) ?? this.get("page", f.issueId) : null;
+    if (parent && (!(agent || bytes) || !parent.trashedAt)) return true;
+    if (f.issueId) return this.fileRooms(f.id).some((id) => {
+      const room = this.get("room", id);
+      return !!room && (!agent || room.kind !== "dm") && this.visible("room", room, userId);
+    });
+    if (!agent && f.createdBy === userId) return true;
+    if (f.kind === "avatar") return !!this.one(`SELECT 1 FROM user WHERE avatarId=? AND active=1 LIMIT 1`, f.id);
+    if (f.kind === "emoji") return !!this.one(`SELECT 1 FROM emoji WHERE fileId=? LIMIT 1`, f.id);
+    return false;
   }
   /** False only for a room that is closed to this person. */
   inRoom(id: string, userId: string): boolean {

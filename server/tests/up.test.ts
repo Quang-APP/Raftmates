@@ -1,4 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,7 +34,7 @@ if (a === "deploy") { if (${o.cf === "refused"}) process.exit(1); fs.existsSync(
   return { root, hub, go, files: () => spawnSync("git", ["--git-dir", hub, "ls-tree", "-r", "--name-only", "main"], { encoding: "utf8" }).stdout.split("\n").filter(Boolean) };
 }
 /** Stand-ins for the two installers of a version and the file that tells of them. */
-const apps = (v: string): [string, Buffer][] => { const w = Buffer.from([0x4d, 0x5a, 0, 0xff, 0x0d, 0x0a, ...Buffer.from(v)]), l = Buffer.from([0x1f, 0x8b, 0x0a, 0x80, ...Buffer.from(v + v)]); return [["Raftmates-Setup.exe", w], ["raftmates-linux-x86_64.tar.gz", l], ["latest.json", Buffer.from(JSON.stringify({ version: v, windows: { file: "Raftmates-Setup.exe", size: w.length }, linux: { file: "raftmates-linux-x86_64.tar.gz", size: l.length } }))]]; };
+const apps = (v: string): [string, Buffer][] => { const w = Buffer.from([0x4d, 0x5a, 0, 0xff, 0x0d, 0x0a, ...Buffer.from(v)]), l = Buffer.from([0x1f, 0x8b, 0x0a, 0x80, ...Buffer.from(v + v)]); const entry=(file:string,bytes:Buffer)=>({file,size:bytes.length,...(v==="1.0.0"?{}:{sha256:createHash("sha256").update(bytes).digest("hex")})}); return [["Raftmates-Setup.exe", w], ["raftmates-linux-x86_64.tar.gz", l], ["latest.json", Buffer.from(JSON.stringify({ version: v, windows: entry("Raftmates-Setup.exe",w), linux: entry("raftmates-linux-x86_64.tar.gz",l) }))]]; };
 function onlyGit(top: string) { const d = join(top, "git-only"); mkdirSync(d); const g = ["/usr/bin/git", "/usr/local/bin/git", "/opt/homebrew/bin/git"].find((p) => existsSync(p)); writeFileSync(join(d, "git"), `#!/bin/sh\nexec ${g} "$@"\n`); chmodSync(join(d, "git"), 0o755); return d; }
 
 test("everything the first time, then an update", async () => {
@@ -112,9 +113,10 @@ test("installers come along in the update file, outside of git, and an older up.
   writeFileSync(join(p.root, ".gitignore"), "node_modules\nsetup-key.txt\n*.bundle\n"); writeFileSync(join(p.root, "server/scripts/up.mjs"), old);
   let r = await p.go(["", "", "", ""]); expect(r.code, r.out).toBe(0); expect(p.files()).toContain("server/site/download/Raftmates-Setup.exe");
   const base = g(p.root, ["rev-parse", "HEAD"]), made = join(top, "made"), dir = join(p.root, "server/site/download"); g(".", ["clone", "-q", p.root, made]); mkdirSync(join(top, "elsewhere")); mkdirSync(join(top, "Downloads"));
-  const next = (v: string, to: string) => {
+  const next = (v: string, to: string, corrupt = false) => {
     g(made, ["rm", "-rq", "--cached", "--ignore-unmatch", "server/site/download"]); cpSync("../.gitignore", join(made, ".gitignore")); writeFileSync(join(made, "server/scripts/up.mjs"), now); writeFileSync(join(made, "app/Cargo.toml"), `version = "${v}"\n`); g(made, ["add", "-A"]); g(made, ["commit", "-qm", v]);
-    const tree = apps(v).map(([n, d]) => `100644 blob ${g(made, ["hash-object", "-w", "--stdin"], d)}\t${n}`).sort((a, b) => (a.split("\t")[1] < b.split("\t")[1] ? -1 : 1)).join("\n") + "\n", c = g(made, ["commit-tree", g(made, ["mktree"], Buffer.from(tree)), "-m", v]);
+    const rows=apps(v); if(corrupt) { const bad=JSON.parse(rows[2][1].toString()); bad.linux.sha256="00".repeat(32); rows[2][1]=Buffer.from(JSON.stringify(bad)); }
+    const tree = rows.map(([n, d]) => `100644 blob ${g(made, ["hash-object", "-w", "--stdin"], d)}\t${n}`).sort((a, b) => (a.split("\t")[1] < b.split("\t")[1] ? -1 : 1)).join("\n") + "\n", c = g(made, ["commit-tree", g(made, ["mktree"], Buffer.from(tree)), "-m", v]);
     g(made, ["update-ref", "refs/installers/" + v, c]); g(made, ["bundle", "create", "-q", join(top, to), `${base}..main`, "refs/installers/" + v]);
   };
   const whole = (v: string) => { for (const [n, d] of apps(v)) expect(readFileSync(join(dir, n)).equals(d), n + " of " + v).toBe(true); };
@@ -125,6 +127,11 @@ test("installers come along in the update file, outside of git, and an older up.
   next("1.2.0", "Downloads/raftmates-1.2.0.bundle"); r = await p.go(["", "", "", ""]); expect(r.code, r.out).toBe(0); whole("1.2.0");
   // One got lost or cut off: it is put back.
   writeFileSync(join(dir, "Raftmates-Setup.exe"), "x"); r = await p.go(["k", ""]); expect(r.code, r.out).toBe(0); whole("1.2.0");
+  // A correct-size but tampered hash in a newer bundle must not replace old installers or deploy.
+  next("1.3.0","Downloads/raftmates-1.3.0.bundle",true);
+  r = await p.go([],["--yes","--no-github","--no-deploy",join(top,"Downloads/raftmates-1.3.0.bundle")]);
+  expect(r.code,r.out).toBe(1);expect(r.out).toContain("mã kiểm tra không khớp");whole("1.2.0");
+  expect(r.calls.some(c=>c[1]==="deploy")).toBe(false);
 }, 60000);
 test("a copy without installers does not take the download away unasked", async () => {
   const p = place({ apps: false }); let r = await p.go([], ["--yes"]); expect(r.code, r.out).toBe(1); expect(r.out).toContain("thiếu bộ cài"); expect(r.out).toContain("raftmates-1.0.0.bundle"); expect(r.calls.some((c) => c[1] === "deploy")).toBe(false);

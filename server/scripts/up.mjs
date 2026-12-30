@@ -1,6 +1,7 @@
 // Puts the code on GitHub (if wanted) and the server on Cloudflare. Started by up.sh or up.cmd; safe to run again for every update.
 // It never asks for a password or token: GitHub's and Cloudflare's own tools sign in, each in the browser.
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -74,14 +75,32 @@ function newest(now) {
 /** What friends install is not in git. It comes along in the update file, on a side of its own, and is put where the deploy takes it from. Answers its version. */
 function installers() {
   const want = version(join(root, "app/Cargo.toml")), dir = join(server, "site/download"), ref = "refs/raftmates/installers";
-  const have = () => { try { const l = JSON.parse(readFileSync(join(dir, "latest.json"), "utf8")); return ["windows", "linux"].every((k) => !l[k] || statSync(join(dir, l[k].file)).size === l[k].size) ? l.version : null; } catch { return null; } };
+  const expected = { windows: "Raftmates-Setup.exe", linux: "raftmates-linux-x86_64.tar.gz" };
+  const have = (where = dir) => {
+    try {
+      const l = JSON.parse(readFileSync(join(where, "latest.json"), "utf8"));
+      if (!/^\d+\.\d+\.\d+$/.test(l.version) || !Object.keys(expected).some(k => l[k])) return null;
+      return Object.keys(expected).every(k => {
+        const row = l[k]; if (!row) return true;
+        if (row.file !== expected[k] || !Number.isSafeInteger(row.size) || row.size < 1 || row.size >= 25 * 1024 * 1024) return false;
+        const p=join(where,row.file);
+        return statSync(p).size === row.size && (row.sha256 == null || /^[a-f\d]{64}$/i.test(row.sha256) && createHash("sha256").update(readFileSync(p)).digest("hex") === row.sha256.toLowerCase());
+      }) ? l.version : null;
+    } catch { return null; }
+  };
   if (have() === want || !existsSync(join(root, ".git"))) return have();
   for (const f of new Set([given && place(given), merged, ...files().filter((x) => x[0] === want).map((x) => x[1])].filter((x) => x && existsSync(x)))) {
     if (git("fetch", "-q", "--no-tags", "--no-write-fetch-head", f, `+refs/installers/${want}:${ref}`).status !== 0) continue;
     mkdirSync(dir, { recursive: true });
     // latest.json comes last: it says that the others are whole.
-    const l = git("ls-tree", "--name-only", ref).stdout.split("\n").filter((n) => /^[\w.-]+$/.test(n)).sort((x, y) => (x === "latest.json") - (y === "latest.json"));
-    for (const n of l) { const at = join(dir, n), fd = openSync(at + ".new", "w"), r = spawnSync("git", ["cat-file", "blob", `${ref}:${n}`], { cwd: root, stdio: ["ignore", fd, "ignore"] }); closeSync(fd); if (r.status !== 0) { rmSync(at + ".new"); stop("không lấy được bộ cài từ file cập nhật. Tải lại file rồi chạy lại."); } renameSync(at + ".new", at); }
+    const l = git("ls-tree", "--name-only", ref).stdout.split("\n").filter(n => Object.values(expected).includes(n) || n === "latest.json").sort((x, y) => (x === "latest.json") - (y === "latest.json"));
+    const stage = mkdtempSync(join(dir, ".raftmates-update-"));
+    try {
+      for (const n of l) { const at = join(stage,n), fd = openSync(at,"wx"), r = spawnSync("git", ["cat-file","blob",`${ref}:${n}`], {cwd:root,stdio:["ignore",fd,"ignore"]}); closeSync(fd); if (r.status !== 0) throw new Error("missing installer"); }
+      if (have(stage) !== want) throw new Error("installer checksum/version mismatch");
+      for (const n of l) renameSync(join(stage,n),join(dir,n));
+    } catch { rmSync(stage,{recursive:true,force:true}); git("update-ref","-d",ref); stop("Bộ cài không hợp lệ hoặc mã kiểm tra không khớp. Tải lại file rồi chạy lại."); }
+    finally { rmSync(stage,{recursive:true,force:true}); }
     git("update-ref", "-d", ref);
     if (have() === want) { good(`Đã lấy bộ cài ${want} cho Windows và Linux từ file cập nhật (nằm ngoài git)`); break; }
   }

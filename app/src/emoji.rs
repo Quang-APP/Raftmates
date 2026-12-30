@@ -314,8 +314,9 @@ impl Be {
         let mut l: Vec<(String, Vec<(&String, &Vec<Id>)>)> = vec![];
         for (k, us) in r.iter().filter(|x| !x.1.is_empty() && read_key(x.0).is_none_or(|i| s.emojis.contains_key(&i))) { let b = bare(k); match l.iter_mut().find(|x| x.0 == b) { Some(x) => x.1.push((k, us)), None => l.push((b, vec![(k, us)])) } }
         let sum = |x: &Vec<(&String, &Vec<Id>)>| x.iter().map(|k| k.1.len()).sum::<usize>();
-        for x in &mut l { x.1.sort_by(|a, b| b.1.len().cmp(&a.1.len()).then(a.0.cmp(b.0))); }
-        l.sort_by(|a, b| sum(&b.1).cmp(&sum(&a.1)).then(a.0.cmp(&b.0)));
+        // Counts can change on every live event. Keep chip and variant order stable instead of sorting by popularity.
+        for x in &mut l { x.1.sort_by(|a, b| a.0.cmp(b.0)); }
+        l.sort_by(|a, b| a.0.cmp(&b.0));
         let more: SharedString = format!("rx-{at}").into();
         let m2 = more.clone();
         let f3 = flip.clone();
@@ -329,10 +330,14 @@ impl Be {
             let (press, f) = (own.unwrap_or_else(|| if all().iter().any(|x| x.skin && bare(x.c) == e) { all().iter().find(|x| x.skin && bare(x.c) == e).map_or(e.clone(), |x| tinted(x.c, self.prefs.tone)) } else { kinds[0].0.clone() }), flip.clone());
             let who: Rc<Vec<Did>> = Rc::new(kinds.iter().map(|(k, us)| Did { key: k.to_string(), code: code_of(s, k), who: names(s, us, me) }).collect());
             let shown = kinds.len().min(5);
-            row().id(SharedString::from(format!("rx-{at}-{e}"))).flex_none().gap(px(6.)).h(px(26.)).px(px(8.)).rounded_full().border_1().border_color(if on { c.water } else { c.line }).bg(if on { c.water_soft } else { c.bg2 }).text_size(px(12.)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if on { c.water } else { c.ink2 }).cursor_pointer().hover(move |s| s.border_color(if on { c.water } else { c.line2 }))
-                .tooltip(move |_, cx| { let who = who.clone(); cx.new(|_| Told { who }).into() }).child(row().gap(px(2.)).children(kinds.iter().take(shown).map(|k| glyph(k.0, 17.)))).child(n.to_string())
-                .on_click(cx.listener(move |be, _, w, cx| f(be, &press, w, cx)))
-                .with_animation(SharedString::from(format!("pop-{at}-{e}-{n}")), anim(SLOW), |d, x| d.mt(px((1. - back(x)) * 7.)))
+            let chip_at = SharedString::from(format!("rx-{at}-{e}"));
+            let chip = row().id(chip_at.clone()).flex_none().gap(px(6.)).h(px(26.)).px(px(8.)).rounded_full().border_1().border_color(if on { c.water } else { c.line }).bg(if on { c.water_soft } else { c.bg2 }).text_size(px(12.)).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM }).text_color(if on { c.water } else { c.ink2 }).cursor_pointer().hover(move |s| s.border_color(if on { c.water } else { c.line2 }))
+                .tooltip(move |_, cx| { let who = who.clone(); cx.new(|_| Told { who }).into() }).child(row().gap(px(2.)).children(kinds.iter().take(shown).map(|k| glyph(k.0, 17.)))).child(div().min_w(px(15.)).text_center().child(n.to_string()))
+                .on_click(cx.listener(move |be, _, w, cx| f(be, &press, w, cx)));
+            // A changing margin reflows the message and scroll anchor. No geometry animation.
+            #[cfg(test)]
+            let chip = chip.relative().child(spot(chip_at));
+            chip
         })).when(edit, |d| d.child(row().id(more.clone()).relative().flex_none().justify_center().h(px(26.)).gap(px(5.)).px(px(8.)).rounded_full().border_1().border_color(c.line).text_color(c.ink3).text_size(px(12.)).cursor_pointer().hover(move |s| s.bg(c.bg3).text_color(c.ink)).tooltip(tip(t("React", "Thả cảm xúc"), "")).child(spot(more)).child(ic(Icon::SMILEY, 16.)).when(!any, |d| d.child(t("React", "Thả cảm xúc")))
             .on_click(cx.listener(move |be, _, w, cx| { let f = f3.clone(); open(be, Spot::Named(m2.clone()), true, w, cx, move |be, p, w, cx| f(be, &p.key(), w, cx)); }))))
     }

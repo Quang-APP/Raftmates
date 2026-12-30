@@ -24,8 +24,8 @@ export async function serveFile(req: Request, env: Env, hub: DurableObjectStub<H
     "content-type": INLINE.test(a.mime) ? a.mime : "application/octet-stream",
     "content-disposition": `${inline ? "inline" : "attachment"}; filename="${a.name.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encodeURIComponent(a.name).replace(/['()*]/g, (c) => "%" + c.charCodeAt(0).toString(16))}`,
     "x-content-type-options": "nosniff", "cross-origin-resource-policy": "same-origin", "accept-ranges": "bytes",
-    // The bytes behind an id never change, so the browser keeps them and scrolling costs no requests.
-    "cache-control": "private, max-age=31536000, immutable", etag: `"${id}"`,
+    // Always recheck the current session and room membership before serving even a cached copy.
+    "cache-control": "private, no-cache, must-revalidate", "vary": "Authorization", etag: `"${id}"`,
   });
   if (a.mime !== "application/pdf") h.set("content-security-policy", "default-src 'none'; sandbox");
   if (req.headers.get("if-none-match") === `"${id}"`) return new Response(null, { status: 304, headers: h });
@@ -54,10 +54,10 @@ export async function putChunk(req: Request, env: Env, hub: DurableObjectStub<Hu
 
 /** A whole file in one request, from an agent: `curl -T picture.png …/api/drop/<ticket>`. The ticket came from the tool upload_file and works once. */
 export async function dropFile(req: Request, env: Env, hub: DurableObjectStub<Hub>, space: string, ticket: string): Promise<Response> {
-  const a = await hub.dropFor(ticket);
+  // Reject an oversized advertised body before claiming the address or locking the request stream.
+  const a = await hub.dropFor(ticket, Number(req.headers.get("content-length") ?? 0));
   if ("error" in a) throw new Err(a.status!, a.error!, a.message);
   const big = () => new Err(413, "too_large", `At most ${Math.floor(a.max / 1048576)} MB fit`);
-  if (Number(req.headers.get("content-length") ?? 0) > a.max) throw big();
   const store = env.FILES.getByName(fileName(space, a.id)), piece = new Uint8Array(CHUNK), from = req.body?.getReader();
   let n = 0, at = 0, size = 0, head = new Uint8Array(0);
   const put = async () => { const b = piece.slice(0, at); if (!n) head = b.slice(0, 65_536); await store.put(n++, b.buffer); at = 0; };
@@ -68,8 +68,14 @@ export async function dropFile(req: Request, env: Env, hub: DurableObjectStub<Hu
     }
     if (at) await put();
     if (!size) throw new Err(400, "empty", "The file is empty");
-  } catch (e) { await store.wipe(); throw e; }
-  const done = await hub.dropped(ticket, size, head);
-  if ("error" in done) { await store.wipe(); throw new Err(done.status!, done.error!, done.message); }
-  return json(done);
+    const done = await hub.dropped(ticket, size, head);
+    if ("error" in done) throw new Err(done.status!, done.error!, done.message);
+    return json(done);
+  } catch (e) {
+    // Unlock an incomplete body so the runtime can finish the HTTP response; do not cancel the transport.
+    from?.releaseLock();
+    // The hub checks the reservation before wiping. An already-committed file cannot be destroyed by a lost reply.
+    try { await hub.dropAbort(ticket, a.id); } catch { /* the incomplete reservation will be swept automatically */ }
+    throw e;
+  }
 }

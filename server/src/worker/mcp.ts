@@ -306,11 +306,11 @@ function server(hub: Hub, agent: Agent, host: string, spend: () => void, others:
 
   s.registerTool("view_file", { title: "Look at a file", annotations: read, description: "Shows a picture or a small text file that is on an issue, in a document or in a chat. The id is in files of get_issue and read_chat, and in texts as ![name](file:ID).", inputSchema: z.object({ file: z.string().max(60) }) }, run(async (a) => {
     const f = db.get("file", a.file.trim().replace(/^file:/, "")), big = (n: number) => { throw new Err(413, "too_large", `${f!.name} is too large to look at here, ${n / 1048576 | 0} MB at most`); };
-    if (!f?.ready || f.deletedAt || !f.issueId || db.get("issue", f.issueId)?.trashedAt || !db.visible("file", f, c.me.id) || db.get("room", f.issueId)?.kind === "dm") throw new Err(404, "gone", "There is no such file");
+    if (!f?.ready || f.deletedAt || !f.issueId || db.get("issue", f.issueId)?.trashedAt || !db.fileVisible(f, c.me.id, true)) throw new Err(404, "gone", "There is no such file");
     if (f.mime.startsWith("image/")) {
       // A large picture goes out as its small copy, when it has one.
       const t = f.size > 3_500_000 ? db.get("file", f.thumbId) : f;
-      if (!t?.ready || t.size > 3_500_000 || t.mime === "image/avif") big(3);
+      if (!t?.ready || t.deletedAt || !db.fileVisible(t, c.me.id, true) || t.size > 3_500_000 || t.mime === "image/avif") big(3);
       return new Picture(Buffer.from(await hub.bytesOf(t!)).toString("base64"), t!.mime);
     }
     if (f.size > 200_000) big(0.2);

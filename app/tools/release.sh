@@ -29,16 +29,4 @@ if [ "$what" != linux ]; then
     python3 tools/verify_windows_pe.py target-win/x86_64-pc-windows-gnu/release/raftmates.exe
     makensis -V2 -DVERSION="$version" -DEXE="$PWD/target-win/x86_64-pc-windows-gnu/release/raftmates.exe" -DLICENSES="$tmp/licenses.txt" -DOUT="$PWD/$out/Raftmates-Setup.exe" packaging/raftmates.nsi
 fi
-python3 - "$out" "$version" <<'P'
-import json, os, sys
-out, version = sys.argv[1:]
-v = {"version": version}
-for k, f in (("windows", "Raftmates-Setup.exe"), ("linux", "raftmates-linux-x86_64.tar.gz")):
-    p = os.path.join(out, f)
-    if os.path.exists(p):
-        v[k] = {"file": f, "size": os.path.getsize(p)}
-        # A file of a free Cloudflare deployment may be 25 MiB at most.
-        assert v[k]["size"] < 25 * 1024 * 1024, f + " is too large"
-json.dump(v, open(os.path.join(out, "latest.json"), "w"), indent=2)
-print(json.dumps(v))
-P
+python3 tools/release_manifest.py "$out" "$version"

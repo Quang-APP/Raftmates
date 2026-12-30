@@ -172,6 +172,10 @@ impl Be {
         let c = th();
         let bar = |bg: Hsla, ink: Hsla, i: Icon, words: String| row().flex_none().min_h(px(36.)).px(px(16.)).py(px(6.)).gap(px(9.)).bg(bg).text_color(ink).text_size(px(13.)).child(ic(i, 16.)).child(div().flex_1().min_w_0().child(words));
         let n = self.e.unsent();
+        if self.e.outbox_paused() {
+            let words = t(format!("Sync paused · {n} changes kept on this computer."), format!("Đồng bộ tạm dừng · {n} thay đổi vẫn được giữ trên máy."));
+            return Some(bar(c.warn_soft, c.warn, Icon::CLOUD_SLASH, words).relative().child(spot("outbox-banner")).child(btn("retry-outbox", Look::Quiet).relative().child(spot("retry-outbox")).h(px(26.)).child(t("Retry sync", "Thử đồng bộ lại")).on_click(cx.listener(|be, _, _, cx| { be.e.retry_outbox(); cx.notify(); }))));
+        }
         if self.e.net == Net::Quota { return Some(bar(c.warn_soft, c.warn, Icon::CLOUD_SLASH, t("Today's free limit is used up. You can keep working; changes are sent when it opens again at 7:00 AM Vietnam time.", "Hôm nay đã dùng hết mức miễn phí. Bạn cứ làm tiếp, thay đổi sẽ được gửi khi mở lại lúc 7 giờ sáng.").into())); }
         if self.e.net != Net::Online && self.down_since.is_some_and(|d| d.elapsed().as_millis() > if self.e.net == Net::Connecting { 6000 } else { 1200 }) {
             let words = if n > 0 { t(format!("No connection. {} kept on this computer and sent later.", plural(n, "change is", "changes are", "")), format!("Mất kết nối. {n} thay đổi đang được giữ trên máy và sẽ gửi sau.")) } else { t("No connection. You can keep working.", "Mất kết nối. Bạn cứ làm tiếp nhé.").into() };
@@ -179,7 +183,7 @@ impl Be {
         }
         let x = self.newer.as_ref()?;
         let words = match &x.state { crate::system::Get::Idle => t(format!("Version {} is ready.", x.version), format!("Đã có bản {}.", x.version)), crate::system::Get::Busy(p) => t(format!("Downloading version {}… {p}%", x.version), format!("Đang tải bản {}… {p}%", x.version)), crate::system::Get::Bad(e) => e.clone() };
-        Some(bar(c.water_soft, c.water, Icon::ARROWS_CLOCKWISE, words).when(!matches!(x.state, crate::system::Get::Busy(_)), |d| d.child(btn("update", Look::Main).h(px(26.)).child(t("Update and restart", "Cập nhật và mở lại")).on_click(cx.listener(crate::system::update))).child(icon_btn("later", Icon::X, t("Later", "Để sau"), "").on_click(cx.listener(|be, _, _, cx| { be.newer = None; cx.notify(); })))))
+        Some(bar(c.water_soft, c.water, Icon::ARROWS_CLOCKWISE, words).when(!matches!(x.state, crate::system::Get::Busy(_)), |d| d.child(btn("update", Look::Main).h(px(26.)).child(if x.authenticated { t("Update and restart", "Cập nhật và mở lại") } else { t("Official download", "Tải bản chính thức") }).on_click(cx.listener(crate::system::update))).child(icon_btn("later", Icon::X, t("Later", "Để sau"), "").on_click(cx.listener(|be, _, _, cx| { be.newer = None; cx.notify(); })))))
     }
     pub fn waiting(&self, cx: &mut Context<Self>) -> Div {
         let c = th();
