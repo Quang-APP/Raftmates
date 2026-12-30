@@ -100,7 +100,7 @@ jobs:
             rustup run "$toolchain" rustc --version
             x86_64-w64-mingw32-ld --version
           else
-            sudo apt-get install -y xvfb xauth xdotool x11-utils imagemagick mesa-vulkan-drivers
+            sudo apt-get install -y xvfb xauth xdotool x11-utils imagemagick mesa-vulkan-drivers openbox
             rustup update stable
             rustup default stable
           fi
@@ -142,6 +142,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           bash app/tools/verify_linux_startup.sh server/site/download/raftmates-linux-x86_64.tar.gz "$RUNNER_TEMP/linux-native"
+          xvfb-run -a -s '-screen 0 1600x1000x24' python3 app/tools/verify_linux_breadcrumbs.py server/site/download/raftmates-linux-x86_64.tar.gz app/src/sample.json "$RUNNER_TEMP/linux-native/breadcrumbs"
       - uses: actions/upload-artifact@v4
         if: matrix.platform == 'linux'
         with:

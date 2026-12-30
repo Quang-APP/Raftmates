@@ -1646,3 +1646,97 @@ fn reaction_count_changes_keep_chip_geometry_and_paused_sync_is_visible() {
     assert!(!see(&be,cx,|be|be.e.outbox_paused()));
     assert!(see(&be,cx,|be|be.e.unsent()>0),"retry never drops the local change");
 }
+
+/// Use real event dispatch and measured hitboxes, not direct route mutation for the click.
+#[test]
+fn breadcrumbs_are_not_window_drag_regions_and_keep_navigation_history() {
+    let (be, mut cx) = open(186);
+    let (issue, parent, project) = see(&be, cx, |b| {
+        let i = b.s().issues.values().find(|i| i.parent_id.is_some() && i.project_id.is_some()).unwrap();
+        (i.id, i.parent_id.unwrap(), i.project_id.unwrap())
+    });
+    let (page, page_parent) = see(&be, cx, |b| {
+        let p = b.s().pages.values().find(|p| p.parent_id.is_some()).unwrap();
+        (p.id, p.parent_id.unwrap())
+    });
+    let (project_page, page_project) = see(&be, cx, |b| {
+        let p = b.s().pages.values().find(|p| p.project_id.is_some()).unwrap();
+        (p.id, p.project_id.unwrap())
+    });
+    let original = lang::lang();
+    let geometry = |cx: &mut VisualTestContext| cx.update(|w, _| (w.window_bounds(), w.is_maximized(), w.is_fullscreen()));
+    let click = |cx: Cx, key: &str, count: usize, to: Route| {
+        let crumb = crate::ui::spot_of(key).unwrap_or_else(|| panic!("missing crumb {key}"));
+        let drag = crate::ui::spot_of("top-drag").expect("a separate drag strip");
+        assert!(crumb.size.width >= px(12.) && crumb.size.height == px(26.), "{key}: {crumb:?}");
+        assert!(crumb.right() <= drag.left(), "{key} overlaps the native drag strip");
+        let before = geometry(cx);
+        let presses = crate::shell::grip_presses();
+        let p = crumb.center();
+        cx.simulate_mouse_move(p, None, Modifiers::default());
+        cx.simulate_event(gpui::MouseDownEvent { position: p, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: count, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: p, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: count });
+        let cx = rest(cx);
+        assert_eq!(see(&be, cx, |b| b.route.clone()), to, "{key} is an ordinary click");
+        assert_eq!(geometry(cx), before, "{key} must preserve the entire window geometry/state");
+        assert_eq!(crate::shell::grip_presses(), presses, "{key} dispatched window drag/maximize");
+        cx
+    };
+    for language in [lang::Lang::En, lang::Lang::Vi] {
+        lang::set_lang(language);
+        for (w,h) in [(760.,480.), (1024.,640.), (1366.,768.), (1920.,1080.)] {
+            cx.simulate_resize(size(px(w),px(h)));
+            cx = go(&be,cx,Route::Issue(issue));
+            // One ordinary click and one click-count=2 event cover the native titlebar conflict.
+            cx = click(cx,"cr-i",1,Route::Issue(parent));
+            cx = keys(cx,"alt-left"); assert_eq!(see(&be,cx,|b|b.route.clone()),Route::Issue(issue));
+            cx = keys(cx,"alt-right"); assert_eq!(see(&be,cx,|b|b.route.clone()),Route::Issue(parent));
+            cx = go(&be,cx,Route::Issue(issue));
+            cx = click(cx,"cr-i",2,Route::Issue(parent));
+            cx = go(&be,cx,Route::Issue(issue));
+            cx = click(cx,"cr-p",1,Route::Project(project));
+            cx = go(&be,cx,Route::Page(page));
+            cx = click(cx,&format!("cr-{page_parent}"),1,Route::Page(page_parent));
+            cx = go(&be,cx,Route::Page(page));
+            cx = click(cx,"cr-docs",2,Route::Docs);
+            cx = go(&be,cx,Route::Page(project_page));
+            cx = click(cx,"cr-proj",1,Route::Project(page_project));
+        }
+    }
+    // A first grip press followed by navigation must not arm a double-click on the new page.
+    cx = go(&be,cx,Route::Issue(issue));
+    let at = crate::ui::spot_of("top-drag").unwrap().center();
+    cx.simulate_mouse_move(at,None,Modifiers::default());
+    cx.simulate_click(at,Modifiers::default());
+    cx = go(&be,cx,Route::Issue(parent));
+    assert!(crate::ui::spot_of("top-drag").unwrap().contains(&at), "same screen point is still inside the new drag strip");
+    let presses = crate::shell::grip_presses();
+    let before = geometry(cx);
+    let second = |cx: Cx, p: Point<Pixels>| {
+        cx.simulate_mouse_move(p,None,Modifiers::default());
+        cx.simulate_event(gpui::MouseDownEvent { position: p, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 2, first_mouse: false });
+        cx.simulate_event(gpui::MouseUpEvent { position: p, modifiers: Modifiers::default(), button: MouseButton::Left, click_count: 2 });
+        rest(cx)
+    };
+    cx = second(cx, at);
+    assert_eq!(crate::shell::grip_presses(),presses);
+    assert_eq!(geometry(cx),before);
+    // A genuine double-click in the same blank drag space remains valid.
+    cx.simulate_click(at,Modifiers::default());
+    let first = crate::shell::grip_presses();
+    cx = second(cx, at);
+    assert_eq!(crate::shell::grip_presses(),first+1);
+    // A real held-pointer movement, not a normal click, starts Linux's WM drag.
+    #[cfg(not(windows))]
+    {
+        let n = crate::shell::grip_presses();
+        cx.simulate_mouse_down(at,MouseButton::Left,Modifiers::default());
+        assert_eq!(crate::shell::grip_presses(),n);
+        let moved = point(at.x+px(12.),at.y);
+        cx.simulate_mouse_move(moved,Some(MouseButton::Left),Modifiers::default());
+        cx.simulate_mouse_up(moved,MouseButton::Left,Modifiers::default());
+        assert_eq!(crate::shell::grip_presses(),n+1);
+    }
+    lang::set_lang(original);
+    let _ = cx;
+}

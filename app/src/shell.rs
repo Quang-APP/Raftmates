@@ -8,10 +8,66 @@ use serde_json::json;
 
 use crate::{app::*, icons::Icon, menu::{self, Sign, Spot, head, icon_item}, raft, theme::*, ui::*};
 
-/// Something the window can be moved by.
+thread_local! {
+    static GRIP_FIRST: std::cell::Cell<Option<(std::time::Instant, Point<Pixels>)>> = const { std::cell::Cell::new(None) };
+    static GRIP_MOVE: std::cell::Cell<Option<Point<Pixels>>> = const { std::cell::Cell::new(None) };
+}
+/// Navigation can replace a breadcrumb with empty titlebar space before a fast second click.
+pub fn disarm_grip() { GRIP_FIRST.set(None); GRIP_MOVE.set(None); }
+/// The root sees the first press before its children. Only a real drag-strip press may arm it.
+pub fn grip_capture(e: &MouseDownEvent, _: &mut Window, _: &mut App) {
+    if e.click_count == 1 || e.button != MouseButton::Left { disarm_grip(); }
+}
+pub fn grip_release(_: &MouseUpEvent, _: &mut Window, _: &mut App) { GRIP_MOVE.set(None); }
+/// X11 can start a WM grab asynchronously after a simple click has already released.
+/// Ask for a native move only on genuine held-pointer movement. Wayland uses the
+/// existing mouse-press serial while the pointer is still held.
+pub fn grip_move(e: &MouseMoveEvent, w: &mut Window, cx: &mut App) {
+    if cfg!(windows) { return; }
+    let Some(p) = GRIP_MOVE.get() else { return; };
+    if e.pressed_button != Some(MouseButton::Left) { GRIP_MOVE.set(None); return; }
+    if f32::from(p.x - e.position.x).abs() > 4.0 || f32::from(p.y - e.position.y).abs() > 4.0 {
+        disarm_grip();
+        #[cfg(test)]
+        GRIP_PRESSES.set(GRIP_PRESSES.get() + 1);
+        w.start_window_move();
+        cx.stop_propagation();
+    }
+}
+
+#[cfg(test)]
+thread_local! { static GRIP_PRESSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+#[cfg(test)]
+pub fn grip_presses() -> usize { GRIP_PRESSES.get() }
+
+/// Only empty, non-interactive titlebar space may move or maximize the window.
+/// On Windows its bounds are a non-client drag region. Never put links or fields inside.
 pub fn grip(d: Div) -> Stateful<Div> {
     d.id("grip").when(cfg!(windows), |d| d.window_control_area(WindowControlArea::Drag))
-        .when(!cfg!(windows), |d| d.on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, w, _| if e.click_count == 2 { w.zoom_window() } else { w.start_window_move() }).on_mouse_down(MouseButton::Right, |e: &MouseDownEvent, w, _| w.show_window_menu(e.position)))
+        .on_mouse_down(MouseButton::Left, |e: &MouseDownEvent, w, cx| {
+            if e.click_count == 1 {
+                GRIP_FIRST.set(Some((std::time::Instant::now(), e.position)));
+                if !cfg!(windows) { GRIP_MOVE.set(Some(e.position)); }
+                #[cfg(test)]
+                if cfg!(windows) { GRIP_PRESSES.set(GRIP_PRESSES.get() + 1); }
+            } else if e.click_count == 2 && GRIP_FIRST.take().is_some_and(|(at, p)| {
+                at.elapsed() < std::time::Duration::from_secs(1)
+                    && f32::from(p.x - e.position.x).abs() <= 4.0
+                    && f32::from(p.y - e.position.y).abs() <= 4.0
+            }) {
+                GRIP_MOVE.set(None);
+                #[cfg(test)]
+                GRIP_PRESSES.set(GRIP_PRESSES.get() + 1);
+                if !cfg!(windows) { w.zoom_window(); }
+                // Windows' valid non-client double-click falls through to DefWindowProc.
+            } else {
+                // A breadcrumb followed by newly exposed drag space is not a double-click
+                // on the titlebar. Windows also dispatches this before DefWindowProc.
+                disarm_grip();
+                cx.stop_propagation();
+            }
+        })
+        .when(!cfg!(windows), |d| d.on_mouse_down(MouseButton::Right, |e: &MouseDownEvent, w, _| { disarm_grip(); w.show_window_menu(e.position); }))
 }
 pub fn window_buttons(light: bool, window: &Window, cx: &mut Context<Be>) -> Option<Div> {
     if !cfg!(windows) && !matches!(window.window_decorations(), Decorations::Client { .. }) { return None; }
@@ -99,10 +155,16 @@ impl Be {
         let c = th();
         let ((b, f), wide) = (self.can_go(), self.prefs.wide);
         let arrow = |id: &'static str, i: Icon, on: bool, text: &'static str, k: &'static str| icon_btn(id, i, text, k).size(px(26.)).when(!on, |d| d.opacity(0.3));
+        // Keep the interactive title and native drag region as siblings. A shrinkable title
+        // cannot cover its neighbouring tools or drag strip when the window is narrow.
+        let drag = grip(div().flex_1().min_w(px(14.)).h_full());
+        #[cfg(test)]
+        let drag = drag.relative().child(spot("top-drag"));
         row().flex_none().h(px(BAR)).pl(px(12.)).pr(px(6.)).gap(px(4.)).border_b_1().border_color(c.line)
             .when(self.prefs.slim, |d| d.child(icon_btn("side-on", Icon::SIDEBAR_SIMPLE, t("Show the sidebar", "Hiện thanh bên"), "[").on_click(cx.listener(|be, _, _, cx| { be.prefs.slim = false; be.save_prefs(); cx.notify(); }))))
             .child(arrow("nav-back", Icon::ARROW_LEFT, b, t("Back", "Quay lại"), "Alt ←").on_click(cx.listener(|be, _, w, cx| be.go_back(w, cx)))).child(arrow("nav-next", Icon::ARROW_RIGHT, f, t("Forward", "Tới"), "Alt →").on_click(cx.listener(|be, _, w, cx| be.go_ahead(w, cx))))
-            .child(grip(row().flex_1().min_w_0().h_full().pl(px(6.)).gap(px(8.)).font_weight(FontWeight::SEMIBOLD).text_size(px(14.)).child(title)))
+            .child(row().flex_1().min_w_0().h_full().pl(px(6.)).gap(px(4.)).font_weight(FontWeight::SEMIBOLD).text_size(px(14.))
+                .child(row().min_w_0().overflow_hidden().child(title)).child(drag))
             .child(row().flex_none().gap(px(6.)).child(tools)).when(self.can_widen(), |d| d.child(icon_btn("wide", if wide { Icon::ARROWS_IN_LINE_HORIZONTAL } else { Icon::ARROWS_OUT_LINE_HORIZONTAL }, if wide { t("Narrow page", "Thu trang lại") } else { t("Wide page", "Trải rộng trang") }, "]").size(px(28.)).ml(px(4.)).on_click(cx.listener(|be, _, _, cx| be.widen(cx)))))
             .children(window_buttons(false, window, cx))
     }

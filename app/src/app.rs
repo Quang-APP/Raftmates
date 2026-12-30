@@ -194,6 +194,7 @@ impl Be {
     pub fn bolt(&mut self, w: &mut Window, cx: &mut Context<Self>) { let n = self.title(); self.behind(w, cx, |be, w, cx| be.door = Some(Door::locked(n, w, cx))); }
     /// Another space takes the window.
     pub fn step_back(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        crate::shell::disarm_grip();
         crate::calls::stop_trial(self);
         crate::calls::shrink(self, w, cx);
         self.menus.clear(); self.picker = None; self.pull = None; self.lead = None; self.drop_over = false;
@@ -362,6 +363,7 @@ impl Be {
         self.arrive(window, cx);
     }
     fn leave(&mut self, to: &Route, window: &mut Window, cx: &mut Context<Self>) -> Stop {
+        crate::shell::disarm_grip();
         if let Some(p) = self.page.take() { p.leave(self, window, cx); }
         if let Some(p) = self.paper.take() { p.leave(self, window, cx); }
         if let Some(p) = self.talk.take() { p.leave(self, window, cx); }
@@ -598,6 +600,9 @@ impl Render for Be {
         crate::links::pump(self, cx);
         div().id("be").key_context("Be").track_focus(&self.focus).size_full().relative().flex().bg(c.bg).text_color(c.ink).font_family(SANS).text_size(px(13.5)).line_height(px(20.))
             .capture_key_down(|_, _, _| { typing(); })
+            .capture_any_mouse_down(crate::shell::grip_capture)
+            .capture_any_mouse_up(crate::shell::grip_release)
+            .on_mouse_move(crate::shell::grip_move)
             .on_key_down(cx.listener(Self::key)).on_key_up(cx.listener(|be, e: &KeyUpEvent, _, cx| { crate::calls::spoken_key(be, &e.keystroke.key, false); crate::spaces::each_other(be, cx, |o, _| crate::calls::spoken_key(o, &e.keystroke.key, false)); crate::board::lifted(be, e, cx) }))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Back), cx.listener(|be, _, w, cx| be.go_back(w, cx)))
             .on_mouse_down(MouseButton::Navigate(NavigationDirection::Forward), cx.listener(|be, _, w, cx| be.go_ahead(w, cx)))

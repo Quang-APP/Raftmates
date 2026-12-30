@@ -320,13 +320,18 @@ impl Be {
         let there = others(self, id);
         let fav = self.s().favorites.values().any(|f| f.target_id == id);
         // Where it lies.
-        let crumb = |key: SharedString, g: Option<AnyElement>, name: String, to: Route, cx: &mut Context<Self>| row().flex_none().gap(px(3.)).child(row().id(key).max_w(px(170.)).gap(px(5.)).px(px(6.)).h(px(26.)).rounded(px(6.)).cursor_pointer().font_weight(FontWeight::MEDIUM).text_color(c.ink2).hover(move |s| s.bg(c.bg3)).children(g).child(line(name)).on_click(cx.listener(move |be, _, w, cx| be.go(to.clone(), w, cx)))).child(div().text_color(c.ink3).child("/"));
+        let crumb = |key: SharedString, g: Option<AnyElement>, name: String, to: Route, cx: &mut Context<Self>| {
+            let d = row().id(key.clone()).min_w(px(20.)).max_w(px(170.)).gap(px(5.)).px(px(6.)).h(px(26.)).rounded(px(6.)).overflow_hidden().cursor_pointer().font_weight(FontWeight::MEDIUM).text_color(c.ink2).hover(move |s| s.bg(c.bg3)).children(g).child(line(name.clone())).tooltip(tip(name, "")).on_click(cx.listener(move |be, _, w, cx| be.go(to.clone(), w, cx)));
+            #[cfg(test)]
+            let d = d.relative().child(spot(key));
+            row().min_w(px(28.)).gap(px(3.)).overflow_hidden().child(d).child(div().flex_none().text_color(c.ink3).child("/"))
+        };
         let mut title = row().min_w_0().child(crumb("cr-docs".into(), None, t("Documents", "Tài liệu").into(), Route::Docs, cx));
         if let Some(x) = p.project_id.and_then(|x| self.s().projects.get(&x)).cloned() { title = title.child(crumb("cr-proj".into(), Some(crate::emoji::glyph(&x.icon, 15.)), x.name.to_string(), Route::Project(x.id), cx)); }
         let up = query::above(self.s(), id);
         if up.len() > 2 { title = title.child(div().px(px(4.)).text_color(c.ink3).child("… /")); }
         for x in up.iter().skip(up.len().saturating_sub(2)) { title = title.child(crumb(format!("cr-{}", x.id).into(), None, act::page_name(&x.title), Route::Page(x.id), cx)); }
-        title = title.child(row().min_w_0().pl(px(5.)).gap(px(6.)).child(sign(p, 16.)).map(|d| if p.kind == PageKind::Board && let Some(x) = self.paper.as_ref().filter(|x| x.id == id) { d.flex_1().child(div().w(px(260.)).child(x.title.clone())) } else { d.child(line(act::page_name(&p.title))) }));
+        title = title.child(row().min_w_0().pl(px(5.)).gap(px(6.)).child(sign(p, 16.)).map(|d| if p.kind == PageKind::Board && let Some(x) = self.paper.as_ref().filter(|x| x.id == id) { d.flex_1().child(div().w(px(260.)).min_w_0().max_w_full().child(x.title.clone())) } else { d.child(line(act::page_name(&p.title))) }));
         let faces_: Vec<_> = there.iter().map(|x| x.0.clone()).collect();
         let right = row().gap(px(2.)).children(state).when(!faces_.is_empty(), |d| { let names = faces_.iter().map(|u| u.name.to_string()).collect::<Vec<_>>().join(", "); d.child(div().id("here").pr(px(8.)).child(faces(&faces_, 22., 4)).tooltip(tip(t(format!("{names} here too"), format!("{names} cũng ở đây")), ""))) })
             .child(icon_btn("fav", if fav { Icon::STAR_FILL } else { Icon::STAR }, if fav { t("Remove from favourites", "Bỏ khỏi yêu thích") } else { t("Add to favourites", "Thêm vào yêu thích") }, "").when(fav, |d| d.text_color(c.gold)).on_click(cx.listener(move |be, _, w, cx| { let s = act::favorite(&be.e.store, FavKind::Page, id); be.quiet(s, w, cx); })))

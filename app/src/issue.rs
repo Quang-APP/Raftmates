@@ -291,11 +291,16 @@ impl Be {
         let here: Vec<_> = self.e.people.iter().filter(|p| Some(p.u) != self.me() && p.issues.iter().any(|x| x.id == id)).filter_map(|p| self.s().users.get(&p.u).cloned()).collect();
         let parent = i.parent_id.and_then(|p| self.s().issues.get(&p)).cloned();
         let proj = i.project_id.and_then(|p| self.s().projects.get(&p)).cloned();
-        let crumb = |id: &'static str| row().id(id).flex_none().max_w(px(240.)).gap(px(5.)).px(px(6.)).h(px(26.)).rounded(px(6.)).cursor_pointer().font_weight(FontWeight::MEDIUM).text_color(c.ink2).hover(move |s| s.bg(c.bg3));
+        let crumb = |id: &'static str| {
+            let d = row().id(id).min_w(px(24.)).max_w(px(240.)).gap(px(5.)).px(px(6.)).h(px(26.)).rounded(px(6.)).overflow_hidden().cursor_pointer().font_weight(FontWeight::MEDIUM).text_color(c.ink2).hover(move |s| s.bg(c.bg3));
+            #[cfg(test)]
+            let d = d.relative().child(spot(id));
+            d
+        };
         let title = row().min_w_0().gap(px(3.))
-            .when_some(proj, |d, p| { let id = p.id; d.child(crumb("cr-p").child(crate::emoji::glyph(&p.icon, 15.)).child(line(p.name.to_string())).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Project(id), w, cx)))).child(div().text_color(c.ink3).child("/")) })
-            .when_some(parent, |d, p| { let id = p.id; d.child(crumb("cr-i").child(line(p.title.to_string())).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Issue(id), w, cx)))).child(div().text_color(c.ink3).child("/")) })
-            .child(div().pl(px(5.)).font_family(MONO).text_size(px(12.5)).child(key));
+            .when_some(proj, |d, p| { let id = p.id; d.child(crumb("cr-p").child(crate::emoji::glyph(&p.icon, 15.)).child(line(p.name.to_string())).tooltip(tip(p.name.to_string(), "")).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Project(id), w, cx)))).child(div().flex_none().text_color(c.ink3).child("/")) })
+            .when_some(parent, |d, p| { let id = p.id; d.child(crumb("cr-i").child(line(p.title.to_string())).tooltip(tip(p.title.to_string(), "")).on_click(cx.listener(move |be, _, w, cx| be.go(Route::Issue(id), w, cx)))).child(div().flex_none().text_color(c.ink3).child("/")) })
+            .child(div().flex_none().pl(px(5.)).font_family(MONO).text_size(px(12.5)).child(key));
         let link = self.link_to(&i);
         let right = row().gap(px(2.)).when(!here.is_empty(), |d| { let names = here.iter().map(|u| u.name.to_string()).collect::<Vec<_>>().join(", "); d.child(div().id("here").pr(px(8.)).child(faces(&here, 22., 4)).tooltip(tip(t(format!("{names} looking here too"), format!("{names} cũng đang xem")), ""))) })
             .child(icon_btn("follow", if follow { Icon::BELL_FILL } else { Icon::BELL }, if follow { t("Stop following", "Bỏ theo dõi") } else { t("Follow", "Theo dõi") }, "").when(follow, |d| d.text_color(c.water)).on_click(cx.listener(move |be, _, w, cx| if let Some(i) = be.s().issues.get(&id).cloned() { let s = act::subscribe(&be.e.store, &i, !follow); be.quiet(s, w, cx); be.say(if follow { t("You won't hear about this issue any more", "Bạn sẽ không nhận tin về issue này nữa") } else { t("You will hear about changes here", "Bạn sẽ nhận tin khi có thay đổi") }, cx); })))
