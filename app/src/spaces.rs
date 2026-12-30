@@ -39,24 +39,40 @@ thread_local! {
     static SHELL: RefCell<Option<WeakEntity<Shell>>> = const { RefCell::new(None) };
     /// The settings all of them share, as home keeps them, and what was written last.
     static PREFS: RefCell<(PathBuf, Prefs, Vec<u8>)> = RefCell::default();
+    static PREFS_FAILED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 pub fn shell() -> Option<Entity<Shell>> { SHELL.with(|s| s.borrow().as_ref()?.upgrade()) }
 fn dir_of(root: &Path, id: &str) -> PathBuf { root.join("s").join(id) }
 
 // ---- settings
 /// Called before anything else, with what home has on disk.
-pub fn begin(root: &Path, p: &Prefs) { PREFS.with(|x| *x.borrow_mut() = (root.into(), p.clone(), vec![])); }
+pub fn begin(root: &Path, p: &Prefs) { PREFS.with(|x| *x.borrow_mut() = (root.into(), p.clone(), vec![])); PREFS_FAILED.set(false); }
+pub fn prefs_failed() -> bool { PREFS_FAILED.get() }
 /// What a space keeps for itself comes from its own folder, the rest is the same everywhere.
-pub fn prefs_of(root: &Path, id: &str) -> Prefs { let mut p: Prefs = disk::load(&dir_of(root, id).join("prefs.json")).unwrap_or_default(); PREFS.with(|x| p.share(&x.borrow().1)); p }
+pub fn prefs_of(root: &Path, id: &str) -> Prefs { let mut p: Prefs = disk::load_preferences(&dir_of(root, id).join("prefs.json")); PREFS.with(|x| p.share(&x.borrow().1)); p }
 pub fn keep(be: &Be) {
     PREFS.with(|x| {
         let (root, p, last) = &mut *x.borrow_mut();
+        let mut failed = false;
         if be.home { let mut n = be.prefs.clone(); if !be.front { n.share(p); } *p = n; } else {
             if be.front { p.share(&be.prefs); }
-            if be.e.dir().is_dir() { crate::system::save(&be.e.dir().join("prefs.json"), &be.prefs); }
+            if be.e.dir().is_dir() {
+                if let Err(e) = serde_json::to_vec(&be.prefs).map_err(std::io::Error::from).and_then(|d| disk::save_preferences(&be.e.dir().join("prefs.json"), &d, None)) {
+                    eprintln!("Raftmates: space preferences could not be saved: {e}"); failed = true;
+                }
+            }
         }
-        let Ok(d) = serde_json::to_vec(p) else { return };
-        if d != *last && disk::write(&root.join("prefs.json"), &d).is_ok() { *last = d; }
+        let result = (|| -> std::io::Result<()> {
+            let d = serde_json::to_vec(p)?;
+            if d != *last || PREFS_FAILED.get() {
+                let recovery = serde_json::to_vec(&p.recovery())?;
+                disk::save_preferences(&root.join("prefs.json"), &d, Some(&recovery))?;
+                *last = d;
+            }
+            Ok(())
+        })();
+        if let Err(e) = result { eprintln!("Raftmates: preferences could not be saved: {e}"); failed = true; }
+        if be.front || failed { PREFS_FAILED.set(failed); }
     });
 }
 /// The settings of the others may have changed since this one was in front.

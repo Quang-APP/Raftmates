@@ -66,6 +66,16 @@ pub struct Prefs {
     pub space: String,
 }
 impl Prefs {
+    /// Preserve device preferences in recovery, never a duplicate of account data or drafts.
+    pub fn recovery(&self) -> Self {
+        let mut p = self.clone();
+        (p.lists, p.shut, p.tabs, p.talks, p.visits, p.recent, p.draft, p.texts, p.emoji) = Default::default();
+        p.voice.heard.clear();
+        p.server.clear();
+        p.space.clear();
+        p.tried_scheme = false;
+        p
+    }
     /// Takes over what is the same in every space. What belongs to one stays.
     pub fn share(&mut self, from: &Prefs) {
         let mut n = from.clone();
@@ -496,7 +506,7 @@ impl Be {
         if m.shift && (k.key.len() > 1 || k.key.chars().all(|c| c.is_ascii_lowercase()) || m.control) { name += "shift-"; }
         name += match k.key.as_str() { "/" if m.shift && !m.control => "?", x => x };
         if name == "shift-?" { name = "?".into(); }
-        if self.e.phase == Phase::Out { return; }
+        if self.e.phase == Phase::Out { if name == "ctrl-q" { self.quit(window, cx); cx.stop_propagation(); } return; }
         if self.picker.is_some() { if name == "escape" { crate::emoji::shut(self, window, cx); cx.stop_propagation(); } return; }
         if !self.menus.is_empty() { if crate::menu::key(self, &name, window, cx) { cx.stop_propagation(); } return; }
         if self.dialog.is_some() { if crate::dialogs::key(self, &name, window, cx) { cx.stop_propagation(); } return; }

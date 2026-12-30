@@ -1417,6 +1417,44 @@ fn settings_are_shared_and_habits_are_not() {
     let _ = cx;
 }
 
+#[test]
+fn preferences_survive_close_reload_and_an_incompatible_field() {
+    let (home, a, _, mut cx) = fleet(185);
+    let original_lang = lang::lang();
+    cx = switch(cx, A);
+    a.update_in(cx, |be, w, cx| {
+        crate::settings::set_english(be, true, w, cx);
+        crate::settings::set_theme(be, 2, w, cx);
+        crate::settings::set_look(be, 3, cx);
+        crate::settings::set_still(be, true, cx);
+        be.prefs.mute = true; be.prefs.volume = 1; be.prefs.slim = true; be.prefs.links = 2;
+        be.prefs.texts.insert("draft".into(), "private".into());
+        be.save_prefs();
+    });
+    let root = see(&home, cx, |be| be.e.dir().clone());
+    // A stale background space cannot replace the current device preferences.
+    home.update_in(cx, |be, _, _| { be.prefs.shut.insert("home".into()); be.save_prefs(); });
+    a.update_in(cx, |be, w, cx| be.put_away(w, cx));
+    let path = root.join("prefs.json");
+    let current: Prefs = disk::load_preferences(&path);
+    assert!(current.en && current.theme == 2 && current.look == 3 && current.calm && current.mute && current.slim && current.volume == 1 && current.links == 2);
+    crate::spaces::begin(&root, &current);
+    let reopened = crate::spaces::prefs_of(&root, A);
+    assert!(reopened.en && reopened.theme == 2 && reopened.look == 3 && reopened.calm && reopened.mute && reopened.slim);
+    let safe: Prefs = disk::load(&path.with_extension("last-good.json")).expect("recovery preferences");
+    assert!(safe.en && safe.theme == 2 && safe.texts.is_empty() && safe.draft.is_none() && safe.server.is_empty());
+    let mut bad = serde_json::to_value(&current).unwrap();
+    bad["voice"] = json!("old incompatible voice setting");
+    std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+    let repaired: Prefs = disk::load_preferences(&path);
+    assert!(repaired.en && repaired.theme == 2 && repaired.look == 3 && repaired.mute);
+    lang::set_lang(original_lang);
+    crate::theme::CHOICE.store(1, std::sync::atomic::Ordering::Relaxed);
+    crate::theme::LOOK.store(0, std::sync::atomic::Ordering::Relaxed);
+    crate::theme::set_calm(false);
+    let _ = cx;
+}
+
 /// Somebody else says something in a room of a space.
 fn told(be: &Entity<Be>, cx: Cx, body: &str) -> (Cx, Id) {
     let r = room(be, cx, "Xàm xí");

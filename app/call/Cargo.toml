@@ -1,6 +1,6 @@
 [package]
 name = "raftmates-call"
-version = "1.8.4"
+version = "1.8.5"
 edition = "2024"
 license = "Apache-2.0"
 description = "Calls of Raftmates: voices, screens and cameras, straight from one computer to another"

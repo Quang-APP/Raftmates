@@ -72,6 +72,38 @@ pub fn load<T: DeserializeOwned>(path: &Path) -> Option<T> {
     match serde_json::from_slice(&data) { Ok(v) => Some(v), Err(_) => { let _ = fs::rename(path, path.with_extension("damaged")); None } }
 }
 
+/// Preferences are independent fields, not an account/cache snapshot. A legacy or malformed
+/// field must not reset everything that is still valid. Never modify the original on read.
+pub fn load_preferences<T: DeserializeOwned + Serialize + Default>(path: &Path) -> T {
+    let backup = path.with_extension("last-good.json");
+    let fallback: T = fs::read(&backup).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+    let data = match fs::read(path) {
+        Ok(data) => data,
+        Err(e) => { if e.kind() != io::ErrorKind::NotFound { eprintln!("Raftmates: preferences could not be read: {e}"); } return fallback; }
+    };
+    if let Ok(p) = serde_json::from_slice(&data) { return p }
+    eprintln!("Raftmates: recovering compatible preference fields");
+    let Ok(serde_json::Value::Object(fields)) = serde_json::from_slice(&data) else { return fallback };
+    let Ok(serde_json::Value::Object(mut kept)) = serde_json::to_value(&fallback) else { return fallback };
+    // Slow path only on malformed/older files; the ordinary load is one JSON decode.
+    for (k, v) in fields {
+        if !kept.contains_key(&k) { continue; }
+        let old = kept.insert(k.clone(), v).expect("known preference");
+        if serde_json::from_value::<T>(serde_json::Value::Object(kept.clone())).is_err() { kept.insert(k, old); }
+    }
+    serde_json::from_value(serde_json::Value::Object(kept)).unwrap_or(fallback)
+}
+/// Write both the complete active state and a narrowly-scoped recovery copy. The caller
+/// decides what is safe to retain in recovery; drafts and account records are not duplicated.
+pub fn save_preferences(path: &Path, data: &[u8], recovery: Option<&[u8]>) -> io::Result<()> {
+    write(path, data)?;
+    if let Some(recovery) = recovery {
+        let backup = path.with_extension("last-good.json");
+        if fs::read(&backup).ok().as_deref() != Some(recovery) { write(&backup, recovery)?; }
+    }
+    Ok(())
+}
+
 type Job = (PathBuf, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>);
 /// One thread that writes files in the order they were handed over, so the window never waits for the disk.
 pub struct Writer(Option<(std::sync::mpsc::Sender<Job>, std::thread::JoinHandle<()>)>);
@@ -176,6 +208,30 @@ mod tests {
         trim(&d, 250);
         assert!(fs::read_dir(&d).unwrap().flatten().filter(|e| e.path().is_file()).map(|e| e.metadata().unwrap().len()).sum::<u64>() <= 250);
         let _ = fs::remove_dir_all(d);
+    }
+    #[test]
+    fn preferences_recover_fields_and_restart_without_resetting_good_values() {
+        #[derive(serde::Serialize, serde::Deserialize, Default, Debug, PartialEq)]
+        #[serde(default)]
+        struct P { en: bool, theme: u8, sound: bool, draft: String }
+        let d = dir(); let p = d.join("prefs.json");
+        let active = P { en: true, theme: 2, sound: true, draft: "private draft".into() };
+        let recovery = P { en: true, theme: 2, sound: true, draft: String::new() };
+        save_preferences(&p, &serde_json::to_vec(&active).unwrap(), Some(&serde_json::to_vec(&recovery).unwrap())).unwrap();
+        assert_eq!(load_preferences::<P>(&p), active);
+        // One legacy incompatible field must not reset English or the other valid preferences.
+        fs::write(&p, br#"{"en":false,"theme":"old dark enum","sound":true,"draft":"valid text"}"#).unwrap();
+        assert_eq!(load_preferences::<P>(&p), P { en: false, theme: 2, sound: true, draft: "valid text".into() });
+        assert!(p.exists()); // reads are non-destructive
+        fs::write(&p, b"{truncated").unwrap();
+        assert_eq!(load_preferences::<P>(&p), recovery);
+        fs::remove_file(&p).unwrap();
+        assert_eq!(load_preferences::<P>(&p), recovery);
+        assert!(!fs::read_to_string(p.with_extension("last-good.json")).unwrap().contains("private draft"));
+        // Failure is surfaced, not mistaken for a saved preference.
+        fs::create_dir(&p).unwrap();
+        assert!(save_preferences(&p, b"{}", Some(b"{}")).is_err());
+        fs::remove_dir_all(d).unwrap();
     }
     #[test]
     fn moving_in_from_the_old_name() {

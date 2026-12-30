@@ -162,7 +162,9 @@ pub fn only(dir: &Path, link: &str, after: bool) -> Option<Only> {
             std::thread::sleep(Duration::from_millis(100));
             if f.try_lock().is_ok() { return Some(listen(f, &port)); }
         }
-        return Some(Only { _lock: None, links: None });
+        // Never let a second process load stale settings and overwrite the running copy.
+        eprintln!("Raftmates is already running; close it before reopening or updating.");
+        return None;
     }
     Some(listen(f, &port))
 }

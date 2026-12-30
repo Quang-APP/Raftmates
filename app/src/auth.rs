@@ -192,6 +192,7 @@ impl Be {
         let card = col().id("door").w(px(400.)).max_h(relative(0.94)).overflow_y_scroll().p(px(30.)).rounded(px(18.)).bg(c.card).shadow_2xl().occlude()
             .child(row().gap(px(9.)).child(sea::logo(32.)).child(div().font_family(SHOW).font_weight(FontWeight::BOLD).text_size(px(19.)).child("Raftmates")).child(div().flex_1()).child(segment("lang").child(lang(false, "VI")).child(lang(true, "EN"))))
             .child(div().pt(px(20.)).font_family(SHOW).font_weight(FontWeight::BOLD).text_size(px(23.)).line_height(px(31.)).child(d.title.clone())).when(!d.words.is_empty(), |x| x.child(div().pt(px(5.)).text_color(c.ink2).child(d.words.clone()))).child(form);
+        let card = card.when(crate::spaces::prefs_failed(), |d| d.child(div().pt(px(9.)).text_color(c.warn).text_size(px(12.)).child(t("Language could not be saved. Check storage permissions.", "Không lưu được ngôn ngữ. Hãy kiểm tra quyền ghi."))));
         let here = self.landed;
         // The water moves for a minute, then rests until somebody moves the mouse.
         if d.born.elapsed().as_secs() < 1 { stir(60); }

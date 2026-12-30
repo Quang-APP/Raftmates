@@ -38,7 +38,7 @@ fn main() {
     #[cfg(target_os = "linux")]
     if after { std::thread::spawn(system::new_icon); }
     system::note_crashes(dir.clone());
-    let prefs: Prefs = disk::load(&dir.join("prefs.json")).unwrap_or_default();
+    let prefs: Prefs = disk::load_preferences(&dir.join("prefs.json"));
     lang::set_lang(if prefs.en { lang::Lang::En } else { lang::Lang::Vi });
     theme::CHOICE.store(prefs.theme, Relaxed);
     theme::LOOK.store(prefs.look, Relaxed);
